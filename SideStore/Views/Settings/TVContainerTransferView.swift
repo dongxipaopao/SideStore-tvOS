@@ -18,6 +18,8 @@ struct TVContainerTransferView: View {
     @State private var target: TVContainerDevice?
     @State private var manualError: String?
     @State private var hideTLSFingerprints = true
+    @State private var exportShareURL: URL?
+    @State private var exportError: String?
 
     private var selected: TVContainerDevice? {
         guard let target, target.id == model.selectedID,
@@ -60,6 +62,9 @@ struct TVContainerTransferView: View {
                 if let url { model.stage(url) }
                 pickingIPA = false
             }
+        }
+        .sheet(isPresented: Binding(get: { exportShareURL != nil }, set: { if !$0 { exportShareURL = nil } })) {
+            if let exportShareURL { ActivityViewController(activityItems: [exportShareURL]) }
         }
         .sheet(item: Binding(get: { model.pairingPrompt }, set: { if $0 == nil { model.answerPairing(false) } })) { prompt in
             pairingSheet(prompt)
@@ -147,6 +152,26 @@ struct TVContainerTransferView: View {
         manualPort = UserDefaults.standard.string(forKey: "TVContainer.lastPort.\(id.uuidString)") ?? ""
     }
 
+    private func exportCertificateFile() {
+        do {
+            guard let active = try CertificateManager.shared.loadActiveCertificate() else {
+                exportError = "No active signing certificate is available. Sign in or import a certificate in Settings first."
+                return
+            }
+            // Same payload the TVContainer transfer sends: a P12 without a
+            // password, so TVContainer's importer accepts it with an empty
+            // password. Needs proper testing on device via TVContainer's
+            // manual file import.
+            let data = try CertificateManager.convert(active.certificate, password: nil)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("SideTVStore-Signing.p12")
+            try data.write(to: url, options: [.atomic])
+            exportError = nil
+            exportShareURL = url
+        } catch {
+            exportError = error.localizedDescription
+        }
+    }
+
     private func connectPairedTV() {
         guard let id = pairedTVID, let tv = appleTV.saved.first(where: { $0.id == id }) else {
             manualError = "Choose an already paired Apple TV."; return
@@ -215,8 +240,14 @@ struct TVContainerTransferView: View {
             if model.certificateAlreadySent {
                 Text("Certificate import was confirmed on this TV during this session.").font(.caption).foregroundStyle(.white.opacity(0.7))
             }
+            SwiftUI.Button { exportCertificateFile() } label: {
+                Label("Export Certificate File (.p12)", systemImage: "square.and.arrow.up").font(.system(size: 17, weight: .bold))
+            }.disabled(model.busy)
+            if let exportError {
+                Text(exportError).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+            }
         } footer: {
-            Text("IPAs are sent unchanged. TVContainer requires a signing certificate before installing. Protocol 1 has no certificate-status query; it rejects an existing certificate without replacing it.")
+            Text("IPAs are sent unchanged. TVContainer requires a signing certificate before installing. Protocol 1 has no certificate-status query; it rejects an existing certificate without replacing it. Export Certificate File saves the same P12 so it can be imported into TVContainer manually; leave its password empty.")
                 .foregroundStyle(.white.opacity(0.7))
         }.listRowBackground(Color.white.opacity(0.15))
     }
