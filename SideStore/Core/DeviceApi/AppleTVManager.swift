@@ -28,6 +28,10 @@ final class AppleTVManager: ObservableObject {
     @Published private(set) var installedApps: [String: String] = [:]
     @Published private(set) var transferStatus: String?
     private var lastTransferLog = Date.distantPast
+    // Upload rate sampling for the transfer status line (bytes/sec, smoothed).
+    private var transferSampleTime = Date.distantPast
+    private var transferSampleBytes: Int64 = 0
+    private var transferRate: Double = 0
     private var developer: DeveloperConnection?
     private var transport: (any ByteTransport)?
     private var pinContinuation: CheckedContinuation<String, Error>?
@@ -431,7 +435,25 @@ final class AppleTVManager: ObservableObject {
         case let .uploading(completed, total):
             let sent = ByteCountFormatter.string(fromByteCount: completed, countStyle: .file)
             let size = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
-            message = "Uploading \(sent) of \(size)…"
+            if completed == 0 {
+                transferSampleTime = Date(); transferSampleBytes = 0; transferRate = 0
+            } else {
+                // Sample at most twice a second and smooth, so the rate
+                // readout does not flicker between acknowledgement events.
+                let now = Date()
+                let elapsed = now.timeIntervalSince(transferSampleTime)
+                if elapsed >= 0.5 {
+                    let instant = Double(completed - transferSampleBytes) / elapsed
+                    transferRate = transferRate == 0 ? instant : transferRate * 0.6 + instant * 0.4
+                    transferSampleTime = now; transferSampleBytes = completed
+                }
+            }
+            if transferRate > 0 && completed < total {
+                let rate = ByteCountFormatter.string(fromByteCount: Int64(transferRate), countStyle: .file)
+                message = "Uploading \(sent) of \(size)… (\(rate)/s)"
+            } else {
+                message = "Uploading \(sent) of \(size)…"
+            }
             logNow = completed == 0 || completed == total || Date().timeIntervalSince(lastTransferLog) >= 2
         case .closingFile: message = "Finishing the Apple TV upload…"
         case .complete: message = "Upload complete. Preparing installation…"

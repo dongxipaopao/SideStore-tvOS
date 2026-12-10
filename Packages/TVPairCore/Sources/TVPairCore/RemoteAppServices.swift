@@ -99,8 +99,10 @@ actor RemotePlistService {
     }
 }
 
-/// Sequential, bounded AFC client. Uploads use 32 KiB chunks, below the POC's
-/// tunnel write limit; no whole-app read or local VPN interface is needed.
+/// Bounded AFC client. Uploads use 32 KiB chunks, below the POC's tunnel
+/// write limit, with several writes in flight (see `upload`); other
+/// operations stay strictly request/response. No whole-app read or local
+/// VPN interface is needed.
 actor RemoteAFC {
     let stream: any ByteTransport
     var sequence: UInt64 = 0
@@ -108,12 +110,21 @@ actor RemoteAFC {
     static func u64(_ value: UInt64) -> Data { XPCCodec.le(value, count: 8) }
     static func number(_ data: Data, _ offset: Int = 0) -> UInt64 { XPCCodec.number(data, offset, count: 8) }
     func request(_ operation: UInt64, header: Data = Data(), payload: Data = Data(), accepting: Set<UInt64> = [1], timeout: TimeInterval = 30) async throws -> Data {
-        try Task.checkCancellation()
         let deadline = Date().addingTimeInterval(timeout)
+        let id = try await sendPacket(operation, header: header, payload: payload, timeout: timeout)
+        return try await readResponse(expecting: id, accepting: accepting, deadline: deadline)
+    }
+    /// Sends one AFC packet and returns its sequence id without waiting for
+    /// the response. Callers must read responses in id order.
+    func sendPacket(_ operation: UInt64, header: Data = Data(), payload: Data = Data(), timeout: TimeInterval = 30) async throws -> UInt64 {
+        try Task.checkCancellation()
         let id = sequence; sequence &+= 1
         let bytes = Data("CFA6LPAA".utf8) + Self.u64(UInt64(40 + header.count + payload.count)) + Self.u64(UInt64(40 + header.count)) + Self.u64(id) + Self.u64(operation) + header + payload
         guard bytes.count <= 65_535 else { throw TVInstallationError.protocolFailure("AFC request size") }
         try await stream.send(bytes, timeout: timeout)
+        return id
+    }
+    func readResponse(expecting id: UInt64, accepting: Set<UInt64> = [1], deadline: Date) async throws -> Data {
         guard deadline > Date() else { throw TVPairError.timeout }
         let response = try await stream.readExactly(40, timeout: deadline.timeIntervalSinceNow)
         guard response.prefix(8) == Data("CFA6LPAA".utf8), Self.number(response, 24) == id else {
@@ -158,10 +169,29 @@ actor RemoteAFC {
         do {
             var completed: Int64 = 0
             try await progress(.uploading(completed: 0, total: Int64(length)))
-            while let bytes = try file.read(upToCount: 32_768), !bytes.isEmpty {
+            // Pipeline several writes instead of paying a full round trip per
+            // 32 KiB chunk: the TV acknowledges writes in sequence order, so
+            // keep up to `window` in flight and read acks oldest-first.
+            // Chunk size is unchanged (tunnel write limit) and progress still
+            // counts only acknowledged bytes. Needs proper testing on
+            // physical tvOS: if the AFC shim does not accept pipelined
+            // writes, the per-ack timeout below fails the upload (and the
+            // catch cancels the stream) instead of hanging.
+            let window = 8
+            var inFlight: [(id: UInt64, count: Int)] = []
+            var exhausted = false
+            while !exhausted || !inFlight.isEmpty {
+                while inFlight.count < window && !exhausted {
+                    guard deadline > Date() else { throw TVPairError.timeout }
+                    guard let bytes = try file.read(upToCount: 32_768), !bytes.isEmpty else { exhausted = true; break }
+                    let id = try await sendPacket(16, header: opened, payload: bytes, timeout: min(30, deadline.timeIntervalSinceNow))
+                    inFlight.append((id: id, count: bytes.count))
+                }
+                guard let oldest = inFlight.first else { break }
                 guard deadline > Date() else { throw TVPairError.timeout }
-                _ = try await request(16, header: opened, payload: bytes, timeout: min(30, deadline.timeIntervalSinceNow))
-                completed += Int64(bytes.count)
+                _ = try await readResponse(expecting: oldest.id, deadline: min(deadline, Date().addingTimeInterval(30)))
+                inFlight.removeFirst()
+                completed += Int64(oldest.count)
                 try await progress(.uploading(completed: completed, total: Int64(length)))
             }
             guard completed == Int64(length) else { throw TVInstallationError.protocolFailure("IPA size changed during upload") }

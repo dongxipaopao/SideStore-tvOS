@@ -35,7 +35,11 @@ final class CreateIpaOperation: BasePipelineOperation<InstallAppOperationContext
         debugLog("[CreateIpaOperation] Packaging app bundle at \(appURL.path)...")
         self.setProgress(30)
 
-        let ipaURL = try FileManager.default.zipAppBundle(at: appURL, compressionLevel: .none)
+        // Fastest deflate, not stored: an uncompressed repack inflates the IPA
+        // several-fold (e.g. 126 MB -> 318 MB) and every extra byte is paid
+        // again uploading to the Apple TV. Standard IPAs are deflated and
+        // installd accepts them; the exported-IPA path benefits the same way.
+        let ipaURL = try FileManager.default.zipAppBundle(at: appURL, compressionLevel: .fastest)
         self.context.ipaURL = ipaURL
         self.setProgress(100)
         debugLog("[CreateIpaOperation] Packaged IPA created at \(ipaURL.path)")
