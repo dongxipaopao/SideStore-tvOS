@@ -292,14 +292,30 @@ struct TVContainerTransferView: View {
                     fingerprintText(prompt.phoneFingerprint, style: .body)
                 }.listRowBackground(Color.white.opacity(0.15))
                 Section {
-                    SwiftUI.Button("TV fingerprint matches") {
+                    SwiftUI.Button {
                         guard !hideTLSFingerprints else { return }
                         model.answerPairing(true)
-                    }.bold().disabled(hideTLSFingerprints)
+                    } label: {
+                        Text("TV fingerprint matches")
+                            .bold()
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(hideTLSFingerprints ? Color.white.opacity(0.2) : Color.white)
+                            .foregroundStyle(hideTLSFingerprints ? Color.white.opacity(0.6) : Color(uiColor: .settingsBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }.buttonStyle(.plain).disabled(hideTLSFingerprints)
                     if hideTLSFingerprints { Text("Tap the eye button to reveal and compare both fingerprints before approving.").font(.caption) }
-                    SwiftUI.Button("Cancel pairing", role: .cancel) { model.answerPairing(false) }
+                    SwiftUI.Button(role: .cancel) { model.answerPairing(false) } label: {
+                        Text("Cancel pairing")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Color.white.opacity(0.15))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }.buttonStyle(.plain)
                 }.listRowBackground(Color.white.opacity(0.15))
-                Text("Pairing expires after about 90 seconds. Restart the connection if it expires.").font(.caption)
+                Text("Pairing expires after about 90 seconds. Restart the connection if it expires.")
+                    .font(.caption).foregroundStyle(.white.opacity(0.7))
+                    .listRowBackground(Color.white.opacity(0.15))
             }.scrollContentBackground(.hidden).foregroundStyle(.white).tint(.white)
                 .background(Color(uiColor: .settingsBackground).ignoresSafeArea()).navigationTitle("Verify fingerprints")
                 .toolbar { ToolbarItem(placement: .navigationBarTrailing) { fingerprintToggle } }
