@@ -1,8 +1,8 @@
 // Configuration settings file format documentation can be found at:
 // https://help.apple.com/xcode/#/dev745c5c974
 
-MARKETING_VERSION = 0.7.3
-CURRENT_PROJECT_VERSION = 0717
+MARKETING_VERSION = 0.7.4
+CURRENT_PROJECT_VERSION = 0718
 
 // Vars to be overwritten by `CodeSigning.xcconfig` if exists
 DEVELOPMENT_TEAM = S32Z3HMYVQ

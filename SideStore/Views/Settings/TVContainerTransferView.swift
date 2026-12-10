@@ -133,15 +133,16 @@ struct TVContainerTransferView: View {
                         Image(systemName: "appletv.fill")
                         Text("Connect to TVContainer").bold()
                         if model.connectionActive {
-                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                            Image(systemName: "checkmark.circle.fill")
                                 .accessibilityHidden(true)
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(connectEnabled ? Color.white : Color.white.opacity(0.2))
-                    .foregroundStyle(connectEnabled ? Color(uiColor: .settingsBackground) : Color.white.opacity(0.6))
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .padding(.vertical, 13)
+                    .background(connectEnabled ? Color(uiColor: theme.primaryColor) : Color(uiColor: theme.primaryColor).opacity(0.25))
+                    .foregroundStyle(connectEnabled ? Color.white : Color.white.opacity(0.55))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .shadow(color: connectEnabled ? Color(uiColor: theme.primaryColor).opacity(0.35) : .clear, radius: 8, x: 0, y: 3)
                 }.buttonStyle(.plain)
                 .disabled(!connectEnabled)
                 .accessibilityValue(model.connectionActive ? "Connected" : "Disconnected")
@@ -231,13 +232,21 @@ struct TVContainerTransferView: View {
                 else { pickingIPA = true }
             } label: {
                 VStack(spacing: 14) {
-                    Image(systemName: "arrow.up.document.fill").font(.system(size: 54))
+                    ZStack {
+                        Circle()
+                            .fill(sendIPAEnabled ? Color(uiColor: theme.primaryColor) : Color.white.opacity(0.15))
+                            .frame(width: 84, height: 84)
+                        Image(systemName: "arrow.up.document.fill")
+                            .font(.system(size: 38))
+                            .foregroundStyle(.white)
+                    }
                     Text("Send and install IPA").font(.system(size: 19, weight: .bold))
-                    if let file = model.staged { Text(file.name).font(.subheadline).lineLimit(2) }
+                    if let file = model.staged { Text(file.name).font(.subheadline).lineLimit(2).foregroundStyle(.white.opacity(0.75)) }
                 }.frame(maxWidth: .infinity).padding(.vertical, 24)
-                    .background(sendIPAEnabled ? Color.white : Color.white.opacity(0.15))
-                    .foregroundStyle(sendIPAEnabled ? Color(uiColor: .settingsBackground) : Color.white.opacity(0.6))
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(Color.white.opacity(0.08))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(sendIPAEnabled ? Color(uiColor: theme.primaryColor).opacity(0.55) : Color.white.opacity(0.15), lineWidth: 1.5))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .opacity(sendIPAEnabled ? 1 : 0.55)
             }.buttonStyle(.plain)
             .disabled(!sendIPAEnabled)
             if model.staged != nil {
@@ -288,9 +297,10 @@ struct TVContainerTransferView: View {
                         SwiftUI.Button(role: .destructive) { forgetting = pin } label: {
                             Text("Forget TV / Pair again").bold()
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(Color.red.opacity(0.3))
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .padding(.vertical, 11)
+                                .background(Color.red.opacity(0.20))
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.red.opacity(0.45), lineWidth: 1))
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }.buttonStyle(.plain)
                             .disabled(model.busy)
                     }.padding(.vertical, 4)
@@ -318,18 +328,15 @@ struct TVContainerTransferView: View {
                         Text("TV fingerprint matches")
                             .bold()
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(hideTLSFingerprints ? Color.white.opacity(0.2) : Color.white)
-                            .foregroundStyle(hideTLSFingerprints ? Color.white.opacity(0.6) : Color(uiColor: .settingsBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .padding(.vertical, 13)
+                            .background(hideTLSFingerprints ? Color(uiColor: theme.primaryColor).opacity(0.25) : Color(uiColor: theme.primaryColor))
+                            .foregroundStyle(hideTLSFingerprints ? Color.white.opacity(0.55) : Color.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .shadow(color: hideTLSFingerprints ? .clear : Color(uiColor: theme.primaryColor).opacity(0.35), radius: 8, x: 0, y: 3)
                     }.buttonStyle(.plain).disabled(hideTLSFingerprints)
                     if hideTLSFingerprints { Text("Tap the eye button to reveal and compare both fingerprints before approving.").font(.caption) }
                     SwiftUI.Button(role: .cancel) { model.answerPairing(false) } label: {
-                        Text("Cancel pairing")
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(Color.white.opacity(0.15))
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        secondaryButtonLabel("Cancel pairing")
                     }.buttonStyle(.plain)
                 }.listRowBackground(Color.white.opacity(0.15))
                 Text("Pairing expires after about 90 seconds. Restart the connection if it expires.")
@@ -369,10 +376,11 @@ struct TVContainerTransferView: View {
             Text(text).bold()
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
-        .background(enabled ? Color.white : Color.white.opacity(0.2))
-        .foregroundStyle(enabled ? Color(uiColor: .settingsBackground) : Color.white.opacity(0.6))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.vertical, 13)
+        .background(enabled ? Color(uiColor: theme.primaryColor) : Color(uiColor: theme.primaryColor).opacity(0.25))
+        .foregroundStyle(enabled ? Color.white : Color.white.opacity(0.55))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .shadow(color: enabled ? Color(uiColor: theme.primaryColor).opacity(0.35) : .clear, radius: 8, x: 0, y: 3)
     }
 
     private func secondaryButtonLabel(_ text: String, systemImage: String? = nil) -> some View {
@@ -381,9 +389,10 @@ struct TVContainerTransferView: View {
             Text(text).bold()
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
-        .background(Color.white.opacity(0.15))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.vertical, 13)
+        .background(Color.white.opacity(0.10))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.25), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func heading(_ text: String) -> some View { Text(text).foregroundStyle(.white.opacity(0.65)) }
