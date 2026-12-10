@@ -41,8 +41,9 @@ public struct TrustedTunnel: Sendable {
 
 /// A deliberately bounded single-stream TCP client over CDTunnel's reliable IPv6 byte stream.
 /// No TUN interface, kernel routes, VPN, entitlement, raw socket, or packet injection on the LAN.
-/// It supports unfragmented IPv6/TCP, MSS negotiation, checksums, ACKs, duplicate segments and FIN.
-/// Unsupported extensions and flow-control stalls fail explicitly. This is a diagnostic transport.
+/// It supports unfragmented IPv6/TCP, MSS and window-scale negotiation, checksums, ACKs,
+/// duplicate segments and FIN. The CDTunnel carrier is a reliable byte stream, so this
+/// deliberately has no retransmission machinery; stalls still fail at their deadline.
 public final class TunnelTCPTransport: ByteTransport, @unchecked Sendable {
     private let upstream: any ByteTransport
     private let stream: TunnelTCPStream
@@ -67,7 +68,14 @@ actor TunnelTCPStream {
     let destinationPort: UInt16
     var sequence: UInt32
     var acknowledgement: UInt32 = 0
-    var window: UInt16 = 65535
+    /// Peer's advertised send window after window scaling (the SYN-ACK window
+    /// itself is unscaled, per RFC 7323).
+    var window = 65_535
+    var peerWindowScale: Int?
+    var peerMaximumSegmentSize = 1024
+    let segmentPayloadLimit: Int
+    var highestAcknowledgement: UInt32?
+    var sending = false
     var buffer = Data()
     var connected = false
     var ended = false
@@ -82,15 +90,48 @@ actor TunnelTCPStream {
         guard let source = IPv6TCPPacket.address(configuration.clientAddress), let destination = IPv6TCPPacket.address(configuration.serverAddress), port > 0 else { throw TVPairError.invalidEndpoint }
         self.upstream = upstream; self.router = router; self.source = source; self.destination = destination
         destinationPort = port; sequence = UInt32.random(in: 0...UInt32.max)
+        segmentPayloadLimit = min(16_384, max(256, configuration.mtu - 60))
     }
-    func emit(flags: UInt8, payload: Data = Data()) async throws {
-        let packet = IPv6TCPPacket.make(source: source, destination: destination, sourcePort: sourcePort, destinationPort: destinationPort, sequence: sequence, acknowledgement: acknowledgement, flags: flags, payload: payload)
+    func emit(flags: UInt8, payload: Data = Data(), sequence explicitSequence: UInt32? = nil) async throws {
+        // We offer window scale 8 in the SYN. 4096 << 8 is exactly the 1 MiB
+        // receive-buffer bound enforced by consume(); if the peer does not
+        // negotiate scaling, later ACKs advertise the plain 64 KiB window.
+        let advertisedWindow: UInt16
+        if flags & 2 != 0 {
+            advertisedWindow = 4096
+        } else {
+            let available = max(0, 1_048_576 - buffer.count)
+            let raw = peerWindowScale == nil ? available : available >> 8
+            advertisedWindow = UInt16(min(65_535, raw))
+        }
+        let packet = IPv6TCPPacket.make(source: source, destination: destination, sourcePort: sourcePort, destinationPort: destinationPort, sequence: explicitSequence ?? sequence, acknowledgement: acknowledgement, flags: flags, payload: payload, advertisedWindow: advertisedWindow, windowScale: flags & 2 != 0 ? 8 : nil)
         try await upstream.send(packet, timeout: 10)
+    }
+    private func updateWindow(_ segment: IPv6TCPPacket.Segment) {
+        // Before connect() records the peer's shift this is the SYN-ACK,
+        // whose window field is never scaled. Malformed/absent options leave
+        // peerWindowScale nil and therefore retain the unscaled behaviour.
+        if let peerWindowScale {
+            window = Int(segment.window) << peerWindowScale
+        } else {
+            window = Int(segment.window)
+        }
+    }
+    private func noteAcknowledgement(_ segment: IPv6TCPPacket.Segment) {
+        guard segment.flags & 0x10 != 0 else { return }
+        guard let highestAcknowledgement else {
+            self.highestAcknowledgement = segment.acknowledgement; return
+        }
+        // Serial-number comparison: stale/duplicate ACKs do not move the
+        // high-water mark backwards. send() validates it against its range.
+        if segment.acknowledgement &- highestAcknowledgement < 0x8000_0000 {
+            self.highestAcknowledgement = segment.acknowledgement
+        }
     }
     func receive(deadline: Date) async throws -> IPv6TCPPacket.Segment {
         let segment = try await router.receive(localPort: sourcePort, remotePort: destinationPort, deadline: deadline)
-        if segment.flags & 4 != 0 { throw TVPairError.closed }
-        window = segment.window; return segment
+        if segment.flags & 4 != 0 { ended = true; throw TVPairError.closed }
+        updateWindow(segment); noteAcknowledgement(segment); return segment
     }
     func connect(timeout: TimeInterval) async throws {
         guard !connected && sourcePort == 0 else { throw TVPairError.malformed("TCP stream already used") }
@@ -99,7 +140,13 @@ actor TunnelTCPStream {
         try await emit(flags: 2)
         let segment = try await receive(deadline: deadline)
         guard segment.flags & 0x12 == 0x12, segment.acknowledgement == expected, segment.payload.isEmpty else { throw TVPairError.malformed("TCP SYN acknowledgement") }
-        sequence = expected; acknowledgement = segment.sequence &+ 1; connected = true
+        peerWindowScale = segment.windowScale
+        if let maximumSegmentSize = segment.maximumSegmentSize {
+            peerMaximumSegmentSize = min(segmentPayloadLimit, max(256, maximumSegmentSize))
+        }
+        window = Int(segment.window) // SYN-ACK window is not scaled.
+        sequence = expected; acknowledgement = segment.sequence &+ 1
+        highestAcknowledgement = sequence; connected = true
         try await emit(flags: 0x10)
     }
     func consume(_ segment: IPv6TCPPacket.Segment) async throws {
@@ -116,49 +163,58 @@ actor TunnelTCPStream {
     }
     func receiveWhileIdle(_ segment: IPv6TCPPacket.Segment) async throws {
         guard connected else { throw TVPairError.malformed("idle TCP stream state") }
-        window = segment.window
+        updateWindow(segment); noteAcknowledgement(segment)
         if segment.flags & 4 != 0 { ended = true; return }
         try await consume(segment)
     }
     func send(_ data: Data, timeout: TimeInterval) async throws {
         guard connected && !ended else { throw TVPairError.closed }
         guard data.count <= 65535 else { throw TVPairError.malformed("diagnostic TCP write limit") }
+        guard !sending else { throw TVPairError.malformed("concurrent TCP send") }
+        sending = true; defer { sending = false }
         let deadline = Date().addingTimeInterval(timeout)
-        var offset = 0
-        while offset < data.count {
+        let original = sequence
+        var sent = 0
+        var acknowledged = 0
+        // True sliding window: keep sending while unacknowledged bytes are
+        // below the peer's (scaled) advertised window, and only wait for an
+        // ACK when the window is full, is zero, or everything is in flight.
+        // ACKs may also arrive via receiveWhileIdle while emit() is suspended,
+        // so progress is read from highestAcknowledgement rather than only
+        // from segments this loop receives itself. No retransmission: the
+        // CDTunnel carrier underneath is a reliable byte stream.
+        while acknowledged < data.count {
             try Task.checkCancellation()
             guard deadline > Date() else { throw TVPairError.timeout }
-            guard window > 0 else { throw TVPairError.unsupported("zero TCP send window") }
-            // Fill a bounded portion of the advertised window before waiting.
-            // Stop-and-wait per 1 KiB makes bulk AFC uploads pay a delayed-ACK
-            // round trip for every segment, despite the reliable TLS carrier.
-            let size = min(32_768, Int(window), data.count - offset)
-            let original = sequence
-            var sent = 0
-            while sent < size {
-                try Task.checkCancellation()
-                guard deadline > Date() else { throw TVPairError.timeout }
-                let count = min(1024, size - sent)
-                let end = offset + sent + count
-                try await emit(flags: sent + count == size ? 0x18 : 0x10,
-                               payload: data.subdata(in: (offset + sent)..<end))
-                sequence &+= UInt32(count); sent += count
-            }
-            var acknowledged: UInt32 = 0
-            for _ in 0..<256 {
-                let segment = try await receive(deadline: deadline)
-                try await consume(segment)
-                guard !ended else { throw TVPairError.closed }
-                if segment.flags & 0x10 != 0 {
-                    let distance = segment.acknowledgement &- original
-                    if distance <= UInt32(size) { acknowledged = max(acknowledged, distance) }
-                    else if distance < 0x8000_0000 { throw TVPairError.malformed("TCP acknowledgement outside send range") }
-                    // Older cumulative ACKs are normal, including across writes.
-                    if acknowledged == UInt32(size) { break }
+            guard !ended else { throw TVPairError.closed }
+            if let highestAcknowledgement {
+                let distance = highestAcknowledgement &- original
+                if distance <= UInt32(sent) {
+                    acknowledged = max(acknowledged, Int(distance))
+                } else if distance < 0x8000_0000 {
+                    throw TVPairError.malformed("TCP acknowledgement outside send range")
                 }
+                // Older cumulative ACKs are normal, including across writes.
             }
-            guard acknowledged == UInt32(size) else { throw TVPairError.timeout }
-            offset += size
+            if acknowledged == data.count { break }
+            let inFlight = sent - acknowledged
+            let usable = max(0, window - inFlight)
+            if sent < data.count, usable > 0 {
+                let count = min(peerMaximumSegmentSize, usable, data.count - sent)
+                let packetSequence = sequence
+                // Reserve the sequence range before suspending in emit(), so
+                // an ACK routed in through receiveWhileIdle in the meantime
+                // is accounted against the right in-flight total.
+                sequence &+= UInt32(count); sent += count
+                let fillsWindow = count == usable
+                try await emit(flags: sent == data.count || fillsWindow ? 0x18 : 0x10,
+                               payload: data.subdata(in: (sent - count)..<sent),
+                               sequence: packetSequence)
+                continue
+            }
+            let segment = try await receive(deadline: deadline)
+            try await consume(segment)
+            guard !ended else { throw TVPairError.closed }
         }
     }
     func readExactly(_ count: Int, timeout: TimeInterval) async throws -> Data {
@@ -170,7 +226,10 @@ actor TunnelTCPStream {
             guard packets < 4096 else { throw TVPairError.malformed("TCP packet limit") }
             try await consume(receive(deadline: deadline)); packets += 1
         }
-        let output = buffer.prefix(count).zeroBased; buffer.removeFirst(count); return output
+        let output = buffer.prefix(count).zeroBased; buffer.removeFirst(count)
+        // Reopen the advertised receive window promptly after draining.
+        if connected && !ended && count > 0 { try? await emit(flags: 0x10) }
+        return output
     }
 }
 
@@ -231,6 +290,8 @@ enum IPv6TCPPacket {
         let sourcePort: UInt16, destinationPort: UInt16
         let sequence: UInt32, acknowledgement: UInt32
         let flags: UInt8, window: UInt16
+        let maximumSegmentSize: Int?
+        let windowScale: Int?
         let payload: Data
     }
     static func address(_ text: String) -> Data? {
@@ -246,11 +307,20 @@ enum IPv6TCPPacket {
         while sum >> 16 != 0 { sum = (sum & 65535) + (sum >> 16) }
         return ~UInt16(sum)
     }
-    static func make(source: Data, destination: Data, sourcePort: UInt16, destinationPort: UInt16, sequence: UInt32, acknowledgement: UInt32, flags: UInt8, payload: Data) -> Data {
+    static func make(source: Data, destination: Data, sourcePort: UInt16, destinationPort: UInt16, sequence: UInt32, acknowledgement: UInt32, flags: UInt8, payload: Data, advertisedWindow: UInt16 = 65535, windowScale: UInt8? = nil) -> Data {
         let syn = flags & 2 != 0
+        var options = Data()
+        if syn {
+            options += Data([2, 4, 4, 0xc4]) // MSS 1220, fits IPv6 minimum MTU.
+            if let windowScale {
+                // Window Scale plus a NOP keeps options 4-byte aligned:
+                // 8 option bytes, a 28-byte header, data offset 7 (0x70).
+                options += Data([3, 3, min(windowScale, 14), 1])
+            }
+        }
         var tcp = be(UInt32(sourcePort), count: 2) + be(UInt32(destinationPort), count: 2) + be(sequence) + be(acknowledgement)
-        tcp += Data([syn ? 0x60 : 0x50, flags, 0xff, 0xff, 0, 0, 0, 0])
-        if syn { tcp += Data([2, 4, 4, 0xc4]) } // MSS 1220, fits IPv6 minimum MTU.
+        tcp += Data([UInt8((20 + options.count) / 4) << 4, flags, UInt8(advertisedWindow >> 8), UInt8(advertisedWindow & 255), 0, 0, 0, 0])
+        tcp += options
         tcp += payload
         let pseudo = source + destination + be(UInt32(tcp.count)) + Data([0, 0, 0, 6])
         let value = checksum(pseudo + tcp); tcp[16] = UInt8(value >> 8); tcp[17] = UInt8(value & 255)
@@ -263,6 +333,26 @@ enum IPv6TCPPacket {
         guard headerSize >= 20, headerSize <= tcp.count,
               Int(number(packet, 4, count: 2)) == tcp.count,
               checksum(packet.subdata(in: 8..<40) + be(UInt32(tcp.count)) + Data([0, 0, 0, 6]) + tcp) == 0 else { throw TVPairError.malformed("TCP length or checksum") }
-        return Segment(sourcePort: UInt16(number(tcp, 0, count: 2)), destinationPort: UInt16(number(tcp, 2, count: 2)), sequence: number(tcp, 4, count: 4), acknowledgement: number(tcp, 8, count: 4), flags: tcp[13], window: UInt16(number(tcp, 14, count: 2)), payload: tcp.subdata(in: headerSize..<tcp.count))
+        // Parse MSS / Window Scale options defensively: a malformed option
+        // stops option parsing and leaves the defaults in place instead of
+        // failing the connection.
+        var maximumSegmentSize: Int?, windowScale: Int?
+        var offset = 20
+        while offset < headerSize {
+            let kind = tcp[offset]
+            if kind == 0 { break } // End of options.
+            if kind == 1 { offset += 1; continue } // NOP.
+            guard offset + 1 < headerSize else { break }
+            let length = Int(tcp[offset + 1])
+            guard length >= 2, offset + length <= headerSize else { break }
+            if kind == 2, length == 4, maximumSegmentSize == nil {
+                let value = number(tcp, offset + 2, count: 2)
+                if value > 0 { maximumSegmentSize = Int(value) }
+            } else if kind == 3, length == 3, windowScale == nil {
+                windowScale = min(Int(tcp[offset + 2]), 14)
+            }
+            offset += length
+        }
+        return Segment(sourcePort: UInt16(number(tcp, 0, count: 2)), destinationPort: UInt16(number(tcp, 2, count: 2)), sequence: number(tcp, 4, count: 4), acknowledgement: number(tcp, 8, count: 4), flags: tcp[13], window: UInt16(number(tcp, 14, count: 2)), maximumSegmentSize: maximumSegmentSize, windowScale: windowScale, payload: tcp.subdata(in: headerSize..<tcp.count))
     }
 }

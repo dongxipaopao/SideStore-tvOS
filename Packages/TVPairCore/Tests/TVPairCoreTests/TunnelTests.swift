@@ -14,6 +14,29 @@ final class TunnelTests: XCTestCase {
         let bursts = await carrier.bursts
         XCTAssertTrue(bursts.contains(where: { $0 > 1024 }))
     }
+    func testSYNAdvertisesWindowScaleAndParserReadsPeerOptions() throws {
+        let source = try XCTUnwrap(IPv6TCPPacket.address("fd00::1")), target = try XCTUnwrap(IPv6TCPPacket.address("fd00::2"))
+        let packet = IPv6TCPPacket.make(source: source, destination: target, sourcePort: 50000, destinationPort: 1234, sequence: 99, acknowledgement: 0, flags: 2, payload: Data(), advertisedWindow: 4096, windowScale: 8)
+        XCTAssertEqual(packet[52] >> 4, 7, "MSS + Window Scale + NOP is a 28-byte TCP header")
+        let segment = try IPv6TCPPacket.parse(packet)
+        XCTAssertEqual(segment.window, 4096)
+        XCTAssertEqual(segment.maximumSegmentSize, 1220)
+        XCTAssertEqual(segment.windowScale, 8)
+    }
+    func testScaledWindowAllowsMoreThanRawAdvertisedWindowInFlight() async throws {
+        // SYN-ACK raw window 16 is unscaled; later ACKs advertise 16 << 8.
+        let carrier = BulkTunnelPeer(window: 16, windowScale: 8)
+        let tunnel = TrustedTunnel(transport: carrier, configuration: TunnelConfiguration(clientAddress: "fd00::1", serverAddress: "fd00::2", rsdPort: 1234, mtu: 16000))
+        let stream = try TunnelTCPTransport(tunnel: tunnel)
+        try await stream.connect(timeout: 1)
+        let data = Data(repeating: 3, count: 7_000)
+        try await stream.send(data, timeout: 1)
+        let received = await carrier.received
+        XCTAssertEqual(received, data)
+        let bursts = await carrier.bursts
+        XCTAssertEqual(bursts.first, 16)
+        XCTAssertTrue(bursts.contains(where: { $0 > 2048 && $0 <= 4096 }))
+    }
     func testBulkUploadRespectsSmallWindowAndIgnoresStaleAcks() async throws {
         let carrier = BulkTunnelPeer(window: 2048, staleAcks: true)
         let tunnel = TrustedTunnel(transport: carrier, configuration: TunnelConfiguration(clientAddress: "fd00::1", serverAddress: "fd00::2", rsdPort: 1234, mtu: 16000))
@@ -68,21 +91,22 @@ final class TunnelTests: XCTestCase {
 /// an empty carrier model its bounded read deadline expiring.
 private actor BulkTunnelPeer: ByteTransport {
     let window: UInt16
+    let windowScale: Int?
     let staleAcks: Bool
     let dropAcks: Bool
     var received = Data(), output = Data()
     var bursts: [Int] = []
     private var burst = 0, segments = 0
     private var expected: UInt32 = 0
-    init(window: UInt16 = 65535, staleAcks: Bool = false, dropAcks: Bool = false) {
-        self.window = window; self.staleAcks = staleAcks; self.dropAcks = dropAcks
+    init(window: UInt16 = 65535, windowScale: Int? = nil, staleAcks: Bool = false, dropAcks: Bool = false) {
+        self.window = window; self.windowScale = windowScale; self.staleAcks = staleAcks; self.dropAcks = dropAcks
     }
     func connect(timeout: TimeInterval) async throws {}
     nonisolated func cancel() {}
     func send(_ data: Data, timeout: TimeInterval) async throws {
         let segment = try IPv6TCPPacket.parse(data)
         func reply(_ acknowledgement: UInt32, flags: UInt8) -> Data {
-            var packet = IPv6TCPPacket.make(source: data.subdata(in: 24..<40), destination: data.subdata(in: 8..<24), sourcePort: segment.destinationPort, destinationPort: segment.sourcePort, sequence: flags == 0x12 ? 100 : 101, acknowledgement: acknowledgement, flags: flags, payload: Data())
+            var packet = IPv6TCPPacket.make(source: data.subdata(in: 24..<40), destination: data.subdata(in: 8..<24), sourcePort: segment.destinationPort, destinationPort: segment.sourcePort, sequence: flags == 0x12 ? 100 : 101, acknowledgement: acknowledgement, flags: flags, payload: Data(), advertisedWindow: window, windowScale: flags == 0x12 ? windowScale.map { UInt8($0) } : nil)
             packet[54] = UInt8(window >> 8); packet[55] = UInt8(window & 255)
             packet[56] = 0; packet[57] = 0
             let tcp = packet.subdata(in: 40..<packet.count)
@@ -97,7 +121,8 @@ private actor BulkTunnelPeer: ByteTransport {
         guard segment.sequence == expected else { throw TVPairError.malformed("test peer sequence") }
         received += segment.payload; expected &+= UInt32(segment.payload.count)
         burst += segment.payload.count; segments += 1
-        guard burst <= Int(window) else { throw TVPairError.malformed("sender exceeded advertised window") }
+        let advertised = bursts.isEmpty ? Int(window) : Int(window) << (windowScale ?? 0)
+        guard burst <= advertised else { throw TVPairError.malformed("sender exceeded advertised window") }
         if !dropAcks, segments % 2 == 0 || segment.flags & 8 != 0 {
             if staleAcks { output += reply(expected &- UInt32(burst) &- 1, flags: 0x10) }
             output += reply(expected, flags: 0x10)

@@ -157,11 +157,15 @@ actor RemoteAFC {
         }
     }
     func remove(_ path: String) async throws { _ = try await request(8, header: Data(path.utf8) + Data([0])) }
-    func upload(_ url: URL, path: String, deadline: Date = Date().addingTimeInterval(900), progress: @Sendable (TVUploadProgress) async throws -> Void = { _ in }) async throws {
+    func upload(_ url: URL, path: String, deadline: Date? = nil, progress: @Sendable (TVUploadProgress) async throws -> Void = { _ in }) async throws {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let length = try file.seekToEnd()
         guard length > 0, length <= UInt64(Int64.max) else { throw TVInstallationError.protocolFailure("IPA file size") }
+        // Scale the total budget with size (about 256 KiB/s floor): a fixed
+        // 900 s cap timed out a 924 MB upload on a slow tunnel. 924 MB now
+        // gets roughly an hour; small packages keep the 900 s floor.
+        let deadline = deadline ?? Date().addingTimeInterval(max(900, TimeInterval(length) / 262_144))
         try file.seek(toOffset: 0)
         try await progress(.openingFile)
         let opened = try await request(13, header: Self.u64(3) + Data(path.utf8) + Data([0]), accepting: [14])
@@ -177,26 +181,27 @@ actor RemoteAFC {
             // physical tvOS: if the AFC shim does not accept pipelined
             // writes, the per-ack timeout below fails the upload (and the
             // catch cancels the stream) instead of hanging.
-            let window = 8
+            let window = 16
             var inFlight: [(id: UInt64, count: Int)] = []
             var exhausted = false
             while !exhausted || !inFlight.isEmpty {
                 while inFlight.count < window && !exhausted {
                     guard deadline > Date() else { throw TVPairError.timeout }
                     guard let bytes = try file.read(upToCount: 32_768), !bytes.isEmpty else { exhausted = true; break }
-                    let id = try await sendPacket(16, header: opened, payload: bytes, timeout: min(30, deadline.timeIntervalSinceNow))
+                    let id = try await sendPacket(16, header: opened, payload: bytes, timeout: min(120, deadline.timeIntervalSinceNow))
                     inFlight.append((id: id, count: bytes.count))
                 }
                 guard let oldest = inFlight.first else { break }
                 guard deadline > Date() else { throw TVPairError.timeout }
-                _ = try await readResponse(expecting: oldest.id, deadline: min(deadline, Date().addingTimeInterval(30)))
+                _ = try await readResponse(expecting: oldest.id, deadline: min(deadline, Date().addingTimeInterval(120)))
                 inFlight.removeFirst()
                 completed += Int64(oldest.count)
                 try await progress(.uploading(completed: completed, total: Int64(length)))
             }
             guard completed == Int64(length) else { throw TVInstallationError.protocolFailure("IPA size changed during upload") }
             try await progress(.closingFile)
-            _ = try await request(20, header: opened)
+            // Closing can wait on the TV flushing a large file to flash.
+            _ = try await request(20, header: opened, timeout: 300)
         } catch {
             // Never spend further read timeouts cleaning up a failed stream.
             // A transport failure invalidates this carrier; do not replay writes.
