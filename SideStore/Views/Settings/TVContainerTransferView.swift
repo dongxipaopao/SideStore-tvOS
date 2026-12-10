@@ -129,15 +129,21 @@ struct TVContainerTransferView: View {
                     .keyboardType(.numberPad).disabled(model.busy)
                     .accessibilityLabel("Current TVContainer port")
                 SwiftUI.Button(action: connectPairedTV) {
-                    HStack {
-                        Label("Connect to TVContainer", systemImage: "appletv.fill").bold()
-                        Spacer()
+                    HStack(spacing: 8) {
+                        Image(systemName: "appletv.fill")
+                        Text("Connect to TVContainer").bold()
                         if model.connectionActive {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                                 .accessibilityHidden(true)
                         }
                     }
-                }.disabled(model.busy || pairedTVID == nil || manualPort.isEmpty)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(connectEnabled ? Color.white : Color.white.opacity(0.2))
+                    .foregroundStyle(connectEnabled ? Color(uiColor: .settingsBackground) : Color.white.opacity(0.6))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }.buttonStyle(.plain)
+                .disabled(!connectEnabled)
                 .accessibilityValue(model.connectionActive ? "Connected" : "Disconnected")
             }
             if let manualError { Text(manualError).font(.caption).foregroundStyle(.orange) }
@@ -202,9 +208,9 @@ struct TVContainerTransferView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if model.busy {
-                    SwiftUI.Button("Cancel", role: .cancel) { model.cancel() }.bold()
+                    SwiftUI.Button(role: .cancel) { model.cancel() } label: { secondaryButtonLabel("Cancel") }.buttonStyle(.plain)
                 } else if model.connectionActive {
-                    SwiftUI.Button("Disconnect") { model.cancel() }.bold()
+                    SwiftUI.Button { model.cancel() } label: { secondaryButtonLabel("Disconnect") }.buttonStyle(.plain)
                 }
                 if let result = model.result {
                     Label(result.message, systemImage: result.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
@@ -229,20 +235,27 @@ struct TVContainerTransferView: View {
                     Text("Send and install IPA").font(.system(size: 19, weight: .bold))
                     if let file = model.staged { Text(file.name).font(.subheadline).lineLimit(2) }
                 }.frame(maxWidth: .infinity).padding(.vertical, 24)
-            }.disabled(model.busy || selected == nil)
+                    .background(sendIPAEnabled ? Color.white : Color.white.opacity(0.15))
+                    .foregroundStyle(sendIPAEnabled ? Color(uiColor: .settingsBackground) : Color.white.opacity(0.6))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }.buttonStyle(.plain)
+            .disabled(!sendIPAEnabled)
             if model.staged != nil {
-                SwiftUI.Button { pickingIPA = true } label: { Label("Choose Another IPA", systemImage: "folder").bold() }
+                SwiftUI.Button { pickingIPA = true } label: { secondaryButtonLabel("Choose Another IPA", systemImage: "folder") }
+                    .buttonStyle(.plain)
                     .disabled(model.busy)
             }
             SwiftUI.Button { certificateConsent = true } label: {
-                Label("Send SideTVStore certificate", systemImage: "signature").font(.system(size: 17, weight: .bold))
-            }.disabled(model.busy || selected == nil || model.certificateAlreadySent)
+                primaryButtonLabel("Send SideTVStore certificate", systemImage: "signature", enabled: !model.busy && selected != nil && !model.certificateAlreadySent)
+            }.buttonStyle(.plain)
+            .disabled(model.busy || selected == nil || model.certificateAlreadySent)
             if model.certificateAlreadySent {
                 Text("Certificate import was confirmed on this TV during this session.").font(.caption).foregroundStyle(.white.opacity(0.7))
             }
             SwiftUI.Button { exportCertificateFile() } label: {
-                Label("Export Certificate File (.p12)", systemImage: "square.and.arrow.up").font(.system(size: 17, weight: .bold))
-            }.disabled(model.busy)
+                primaryButtonLabel("Export Certificate File (.p12)", systemImage: "square.and.arrow.up", enabled: !model.busy)
+            }.buttonStyle(.plain)
+            .disabled(model.busy)
             if let exportError {
                 Text(exportError).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
             }
@@ -272,7 +285,13 @@ struct TVContainerTransferView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(pin.name).bold()
                         fingerprintText(pin.fingerprint, style: .caption2)
-                        SwiftUI.Button("Forget TV / Pair again", role: .destructive) { forgetting = pin }
+                        SwiftUI.Button(role: .destructive) { forgetting = pin } label: {
+                            Text("Forget TV / Pair again").bold()
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(Color.red.opacity(0.3))
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }.buttonStyle(.plain)
                             .disabled(model.busy)
                     }.padding(.vertical, 4)
                 }
@@ -339,6 +358,32 @@ struct TVContainerTransferView: View {
         } else {
             Text(displayed).font(.system(style, design: .monospaced)).textSelection(.enabled)
         }
+    }
+
+    private var connectEnabled: Bool { !model.busy && pairedTVID != nil && !manualPort.isEmpty }
+    private var sendIPAEnabled: Bool { !model.busy && selected != nil }
+
+    private func primaryButtonLabel(_ text: String, systemImage: String? = nil, enabled: Bool = true) -> some View {
+        HStack(spacing: 8) {
+            if let systemImage { Image(systemName: systemImage) }
+            Text(text).bold()
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .background(enabled ? Color.white : Color.white.opacity(0.2))
+        .foregroundStyle(enabled ? Color(uiColor: .settingsBackground) : Color.white.opacity(0.6))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func secondaryButtonLabel(_ text: String, systemImage: String? = nil) -> some View {
+        HStack(spacing: 8) {
+            if let systemImage { Image(systemName: systemImage) }
+            Text(text).bold()
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .background(Color.white.opacity(0.15))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private func heading(_ text: String) -> some View { Text(text).foregroundStyle(.white.opacity(0.65)) }
