@@ -24,13 +24,13 @@ struct MultiAccountsView: View
         .navigationTitle("账号管理")
         .overlay { self.workingOverlay }
         .alert("提示", isPresented: self.errorAlertBinding) {
-            Button("好", role: .cancel) { self.errorMessage = nil }
+            SwiftUI.Button("好", role: .cancel) { self.errorMessage = nil }
         } message: {
             Text(self.errorMessage ?? "")
         }
         .alert("删除账号？", isPresented: self.deleteAlertBinding) {
-            Button("取消", role: .cancel) { self.accountToDelete = nil }
-            Button("删除", role: .destructive) {
+            SwiftUI.Button("取消", role: .cancel) { self.accountToDelete = nil }
+            SwiftUI.Button("删除", role: .destructive) {
                 if let account = self.accountToDelete {
                     self.delete(account)
                 }
@@ -98,7 +98,7 @@ struct MultiAccountsView: View
     private var addAccountSection: some View
     {
         Section {
-            Button {
+            SwiftUI.Button {
                 self.addAccount()
             } label: {
                 HStack {
@@ -199,7 +199,7 @@ private struct MultiAccountRow: View
 
     var body: some View
     {
-        Button(action: self.onTap) {
+        SwiftUI.Button(action: self.onTap) {
             HStack(spacing: 12) {
                 self.statusIcon
                 self.accountTexts
@@ -213,7 +213,7 @@ private struct MultiAccountRow: View
         .disabled(self.isWorking || self.account.isActive)
         .swipeActions(edge: .trailing) {
             if !self.account.isActive {
-                Button(role: .destructive, action: self.onDelete) {
+                SwiftUI.Button(role: .destructive, action: self.onDelete) {
                     Label("删除", systemImage: "trash")
                 }
             }
