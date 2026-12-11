@@ -18,94 +18,17 @@ struct MultiAccountsView: View
     var body: some View
     {
         List {
-            Section {
-                ForEach(self.accounts) { account in
-                    Button {
-                        self.switchTo(account)
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: account.isActive ? "checkmark.circle.fill" : "circle")
-                                .font(.title3)
-                                .foregroundColor(account.isActive ? .green : .secondary)
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(account.appleID)
-                                    .font(.body.weight(account.isActive ? .semibold : .regular))
-                                    .foregroundColor(.primary)
-                                Text(self.detailText(for: account))
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-
-                            Spacer()
-
-                            if account.isActive {
-                                Text("当前账号")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(.green)
-                            } else if !account.hasCredentials {
-                                Text("需重新登录")
-                                    .font(.caption)
-                                    .foregroundColor(.orange)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(self.isWorking || account.isActive)
-                    .swipeActions(edge: .trailing) {
-                        if !account.isActive {
-                            Button(role: .destructive) {
-                                self.accountToDelete = account
-                            } label: {
-                                Label("删除", systemImage: "trash")
-                            }
-                        }
-                    }
-                }
-            } header: {
-                Text("Apple ID 账号")
-            } footer: {
-                Text("点选账号即可切换为当前签名账号，之后安装的新 App 会绑到该账号。每个 App 刷新时会自动使用它自己绑定的账号，「Refresh All」会跨账号全部刷新。")
-            }
-
-            Section {
-                Button {
-                    self.addAccount()
-                } label: {
-                    HStack {
-                        Image(systemName: "plus.circle.fill")
-                            .foregroundColor(.accentColor)
-                        Text("添加 Apple ID 账号")
-                            .font(.body.weight(.semibold))
-                    }
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                }
-                .disabled(self.isWorking)
-            }
+            self.accountsSection
+            self.addAccountSection
         }
         .navigationTitle("账号管理")
-        .overlay {
-            if self.isWorking {
-                ProgressView()
-                    .padding()
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-            }
-        }
-        .alert("提示", isPresented: Binding(
-            get: { self.errorMessage != nil },
-            set: { if !$0 { self.errorMessage = nil } }
-        )) {
+        .overlay { self.workingOverlay }
+        .alert("提示", isPresented: self.errorAlertBinding) {
             Button("好", role: .cancel) { self.errorMessage = nil }
         } message: {
             Text(self.errorMessage ?? "")
         }
-        .alert("删除账号？", isPresented: Binding(
-            get: { self.accountToDelete != nil },
-            set: { if !$0 { self.accountToDelete = nil } }
-        )) {
+        .alert("删除账号？", isPresented: self.deleteAlertBinding) {
             Button("取消", role: .cancel) { self.accountToDelete = nil }
             Button("删除", role: .destructive) {
                 if let account = self.accountToDelete {
@@ -114,10 +37,80 @@ struct MultiAccountsView: View
                 self.accountToDelete = nil
             }
         } message: {
-            Text("将删除 \(self.accountToDelete?.appleID ?? "") 的登录信息。该账号已装的 App 还在，但无法再刷新，需要用其他账号重新安装。")
+            Text(self.deleteAlertMessage)
         }
         .onAppear {
             self.reload()
+        }
+    }
+
+    private var errorAlertBinding: Binding<Bool>
+    {
+        Binding(
+            get: { self.errorMessage != nil },
+            set: { if !$0 { self.errorMessage = nil } }
+        )
+    }
+
+    private var deleteAlertBinding: Binding<Bool>
+    {
+        Binding(
+            get: { self.accountToDelete != nil },
+            set: { if !$0 { self.accountToDelete = nil } }
+        )
+    }
+
+    private var deleteAlertMessage: String
+    {
+        let appleID: String = self.accountToDelete?.appleID ?? ""
+        return "将删除 \(appleID) 的登录信息。该账号已装的 App 还在，但无法再刷新，需要用其他账号重新安装。"
+    }
+
+    @ViewBuilder
+    private var workingOverlay: some View
+    {
+        if self.isWorking {
+            ProgressView()
+                .padding()
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        }
+    }
+
+    private var accountsSection: some View
+    {
+        Section {
+            ForEach(self.accounts) { account in
+                MultiAccountRow(
+                    account: account,
+                    detail: self.detailText(for: account),
+                    isWorking: self.isWorking,
+                    onTap: { self.switchTo(account) },
+                    onDelete: { self.accountToDelete = account }
+                )
+            }
+        } header: {
+            Text("Apple ID 账号")
+        } footer: {
+            Text("点选账号即可切换为当前签名账号，之后安装的新 App 会绑到该账号。每个 App 刷新时会自动使用它自己绑定的账号，「Refresh All」会跨账号全部刷新。")
+        }
+    }
+
+    private var addAccountSection: some View
+    {
+        Section {
+            Button {
+                self.addAccount()
+            } label: {
+                HStack {
+                    Image(systemName: "plus.circle.fill")
+                        .foregroundColor(.accentColor)
+                    Text("添加 Apple ID 账号")
+                        .font(.body.weight(.semibold))
+                }
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .disabled(self.isWorking)
         }
     }
 
@@ -192,6 +185,74 @@ struct MultiAccountsView: View
             }
             self.isWorking = false
             self.reload()
+        }
+    }
+}
+
+private struct MultiAccountRow: View
+{
+    let account: MultiAccountInfo
+    let detail: String
+    let isWorking: Bool
+    let onTap: () -> Void
+    let onDelete: () -> Void
+
+    var body: some View
+    {
+        Button(action: self.onTap) {
+            HStack(spacing: 12) {
+                self.statusIcon
+                self.accountTexts
+                Spacer()
+                self.trailingLabel
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(self.isWorking || self.account.isActive)
+        .swipeActions(edge: .trailing) {
+            if !self.account.isActive {
+                Button(role: .destructive, action: self.onDelete) {
+                    Label("删除", systemImage: "trash")
+                }
+            }
+        }
+    }
+
+    private var statusIcon: some View
+    {
+        let name: String = self.account.isActive ? "checkmark.circle.fill" : "circle"
+        let color: Color = self.account.isActive ? .green : .secondary
+        return Image(systemName: name)
+            .font(.title3)
+            .foregroundColor(color)
+    }
+
+    private var accountTexts: some View
+    {
+        let weight: Font.Weight = self.account.isActive ? .semibold : .regular
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(self.account.appleID)
+                .font(.body.weight(weight))
+                .foregroundColor(.primary)
+            Text(self.detail)
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var trailingLabel: some View
+    {
+        if self.account.isActive {
+            Text("当前账号")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.green)
+        } else if !self.account.hasCredentials {
+            Text("需重新登录")
+                .font(.caption)
+                .foregroundColor(.orange)
         }
     }
 }
