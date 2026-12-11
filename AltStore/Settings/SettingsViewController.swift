@@ -111,6 +111,12 @@ final class SettingsViewController: UITableViewController
 {
     private var activeTeam: ALTTeam?
     private var accountStatus: AccountVerificationRow.Status = .completed
+
+    /// Rows in the account section before the multi-account management row:
+    /// name / email / type (+ verification row when action is needed).
+    private var accountBaseRowCount: Int {
+        return self.accountStatus == .completed ? 3 : 4
+    }
     private var accountVerificationTask: Task<Void, Never>?
     
     private var prototypeHeaderFooterView: SettingsHeaderFooterView!
@@ -466,7 +472,7 @@ private extension SettingsViewController
         guard self.isViewLoaded else { return }
         let typeIndexPath = IndexPath(row: 2, section: Section.account.rawValue)
         if let typeCell = self.tableView.cellForRow(at: typeIndexPath) as? InsetGroupTableViewCell {
-            typeCell.style = (self.accountStatus == .completed) ? .bottom : .middle
+            typeCell.style = .middle
         }
     }
     
@@ -953,8 +959,11 @@ extension SettingsViewController
     
     override func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat
     {
-        if Section.allCases[indexPath.section] == .account && indexPath.row == 3 {
+        if Section.allCases[indexPath.section] == .account && indexPath.row == 3 && self.accountStatus != .completed {
             return AccountVerificationRow.preferredHeight
+        }
+        if Section.allCases[indexPath.section] == .account && indexPath.row == self.accountBaseRowCount {
+            return 56
         }
         let effectiveIndexPath: IndexPath
         if Section.allCases[indexPath.section] == .advancedSettings {
@@ -970,9 +979,9 @@ extension SettingsViewController
     {
         if Section.allCases[indexPath.section] == .account {
             if indexPath.row == 2, let insetCell = cell as? InsetGroupTableViewCell {
-                insetCell.style = (self.accountStatus == .completed) ? .bottom : .middle
+                insetCell.style = .middle
             } else if indexPath.row == 3, let actionCell = cell as? AccountVerificationRow {
-                actionCell.style = .bottom
+                actionCell.style = .middle
                 actionCell.backgroundColor = .clear
                 actionCell.contentView.backgroundColor = .clear
                 actionCell.backgroundConfiguration = .clear()
@@ -982,7 +991,7 @@ extension SettingsViewController
 
     override func tableView(_ tableView: UITableView, indentationLevelForRowAt indexPath: IndexPath) -> Int
     {
-        if Section.allCases[indexPath.section] == .account && indexPath.row == 3 {
+        if Section.allCases[indexPath.section] == .account && indexPath.row >= 3 {
             return 0
         }
         let effectiveIndexPath: IndexPath
@@ -1002,7 +1011,7 @@ extension SettingsViewController
         {
         case _ where isSectionHidden(section): return 0
         case .signIn: return (self.activeTeam == nil) ? 1 : 0
-        case .account: return (self.activeTeam == nil) ? 0 : (self.accountStatus == .completed ? 3 : 4)
+        case .account: return (self.activeTeam == nil) ? 0 : self.accountBaseRowCount + 1
         case .appRefresh: return AppRefreshRow.allCases.count
         case .advancedSettings: return AdvancedSettingsRow.allCases.count
         default: return super.tableView(tableView, numberOfRowsInSection: section.rawValue)
@@ -1011,11 +1020,30 @@ extension SettingsViewController
     
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell
     {
-        if Section.allCases[indexPath.section] == .account && indexPath.row == 3 {
+        if Section.allCases[indexPath.section] == .account && indexPath.row == 3 && self.accountStatus != .completed {
             let cell = tableView.dequeueReusableCell(withIdentifier: AccountVerificationRow.reuseIdentifier) as? AccountVerificationRow
                 ?? AccountVerificationRow()
             cell.configure(with: self.accountStatus)
-            cell.style = .bottom
+            cell.style = .middle
+            return cell
+        }
+
+        if Section.allCases[indexPath.section] == .account && indexPath.row == self.accountBaseRowCount {
+            let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+            var content = cell.defaultContentConfiguration()
+            content.text = "Apple ID 账号管理（多账号）"
+            content.textProperties.font = UIFont.systemFont(ofSize: 17, weight: .semibold)
+            let accountCount = MultiAccountManager.shared.listAccounts().count
+            content.secondaryText = accountCount > 1
+                ? "已登录 \(accountCount) 个账号，点选切换签名账号"
+                : "添加第二个账号，突破单账号 App 数量限制"
+            content.secondaryTextProperties.font = UIFont.preferredFont(forTextStyle: .caption1)
+            content.secondaryTextProperties.color = .secondaryLabel
+            content.image = UIImage(systemName: "person.2.circle.fill")
+            content.imageProperties.tintColor = .altPrimary
+            cell.contentConfiguration = content
+            cell.accessoryType = .disclosureIndicator
+            cell.backgroundColor = .clear
             return cell
         }
         
@@ -1031,7 +1059,7 @@ extension SettingsViewController
         if Section.allCases[indexPath.section] == .account {
             if indexPath.row == 2 {
                 if let insetCell = cell as? InsetGroupTableViewCell {
-                    insetCell.style = (self.accountStatus == .completed) ? .bottom : .middle
+                    insetCell.style = .middle
                 }
             }
         }
@@ -1141,7 +1169,12 @@ extension SettingsViewController
             TVContainerPresentation.open(from: self)
             #endif
         case .account:
-            if indexPath.row == 3 {
+            if indexPath.row == self.accountBaseRowCount {
+                tableView.deselectRow(at: indexPath, animated: true)
+                let vc = UIHostingController(rootView: MultiAccountsView())
+                vc.title = "账号管理"
+                self.navigationController?.pushViewController(vc, animated: true)
+            } else if indexPath.row == 3 && self.accountStatus != .completed {
                 tableView.deselectRow(at: indexPath, animated: true)
                 self.resolvePendingAccountActions()
             }

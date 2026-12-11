@@ -58,6 +58,13 @@ public final class AuthManager: @unchecked Sendable {
         return Keychain.shared.appleIDXcodeToken != nil
     }
     
+    /// Drops cached session/team after the active account slot was swapped
+    /// by MultiAccountManager.
+    public func resetCachedSessionAndTeam() {
+        self.session = nil
+        self.team = nil
+    }
+
     public func signOut(
         keepCertificate: Bool = false,
         keepAnisetteData: Bool = true,
@@ -66,6 +73,18 @@ public final class AuthManager: @unchecked Sendable {
     ) async {
         self.session = nil
         self.team = nil
+        // Signing out removes this account's stored snapshot too, otherwise
+        // it could be switched back to without logging in. Other accounts'
+        // snapshots are untouched.
+        await MainActor.run {
+            let context = DatabaseManager.shared.viewContext
+            if let account = DatabaseManager.shared.activeAccount(in: context) {
+                Keychain.shared.clearAccountCredentials(
+                    identifier: account.identifier,
+                    keepCertificate: keepCertificate
+                )
+            }
+        }
         if !keepCertificate {
             debugLog("[AuthManager] Clearing signing certificate in cert manager and keychain.")
             CertificateManager.shared.clearActiveCertificate()
@@ -122,10 +141,24 @@ public final class AuthManager: @unchecked Sendable {
         if let team = self.team {
             return team
         }
-        
+
         let team = try await self.resolveActiveTeam()
         self.team = team
         return team
+    }
+
+    /// Session for a specific stored account. Switches the active signing
+    /// account first if needed (the pipeline only ever acts as the active
+    /// account, so this is a real switch, not a side channel).
+    @discardableResult
+    public func getAuthenticatedSession(for accountIdentifier: String) async throws -> ALTAppleAPISession {
+        try await MultiAccountManager.shared.switchToAccount(identifier: accountIdentifier)
+        return try await self.getAuthenticatedSession()
+    }
+
+    public func getAuthenticatedTeam(for accountIdentifier: String) async throws -> ALTTeam {
+        try await MultiAccountManager.shared.switchToAccount(identifier: accountIdentifier)
+        return try await self.getAuthenticatedTeam()
     }
 
     private func resolveActiveTeam() async throws -> ALTTeam {
@@ -164,6 +197,11 @@ public final class AuthManager: @unchecked Sendable {
         let result = try await signInOperation.execute()
         self.team = result.team
         self.session = result.session
+        // Store this account's snapshot so it can be switched back to later
+        // without logging in again.
+        await MainActor.run {
+            MultiAccountManager.shared.snapshotActiveAccount()
+        }
         return result
     }
     

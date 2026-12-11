@@ -188,26 +188,87 @@ public enum InstallAppDialog {
             onConfirm()
             return
         }
-        
+
         let rootVC = presentingViewController ?? UIApplication.shared.topViewController()
         guard let presentingVC = rootVC else {
             onCancel()
             return
         }
-        
+
+        // Multi-account: show which Apple ID will sign this install and
+        // allow picking another stored account. The chosen account becomes
+        // the active signing account, and the installed app records its team.
+        let accounts = MultiAccountManager.shared.listAccounts().filter { $0.hasCredentials }
+        let activeAccount = accounts.first(where: { $0.isActive })
+        var fullMessage = message
+        if let activeAccount = activeAccount {
+            fullMessage += "\n\n将使用账号：\(activeAccount.appleID)"
+            if let remaining = activeAccount.remainingAppIDs {
+                fullMessage += "（剩余 App ID \(remaining) 个）"
+            }
+        }
+
         let alert = UIAlertController(
             title: NSLocalizedString("Install App", comment: ""),
-            message: message,
+            message: fullMessage,
             preferredStyle: .alert
         )
-        
+
         alert.addAction(UIAlertAction(title: NSLocalizedString("Install", comment: ""), style: .default) { _ in
             onConfirm()
         })
+
+        if accounts.count > 1 {
+            alert.addAction(UIAlertAction(title: "切换账号安装…", style: .default) { _ in
+                let picker = UIAlertController(
+                    title: "选择签名账号",
+                    message: "安装的 App 会绑到所选账号，刷新时自动用该账号。",
+                    preferredStyle: .actionSheet
+                )
+                if let popover = picker.popoverPresentationController {
+                    popover.sourceView = presentingVC.view
+                    popover.sourceRect = CGRect(
+                        x: presentingVC.view.bounds.midX,
+                        y: presentingVC.view.bounds.midY,
+                        width: 0, height: 0
+                    )
+                }
+                for account in accounts {
+                    var title = account.appleID
+                    if account.isActive { title += "（当前）" }
+                    if let remaining = account.remainingAppIDs {
+                        title += " · 剩余 App ID \(remaining)"
+                    }
+                    picker.addAction(UIAlertAction(title: title, style: .default) { _ in
+                        Task { @MainActor in
+                            do {
+                                try await MultiAccountManager.shared.switchToAccount(identifier: account.identifier)
+                                onConfirm()
+                            } catch {
+                                let errorAlert = UIAlertController(
+                                    title: "切换账号失败",
+                                    message: error.localizedDescription,
+                                    preferredStyle: .alert
+                                )
+                                errorAlert.addAction(UIAlertAction(title: "好", style: .cancel) { _ in
+                                    onCancel()
+                                })
+                                presentingVC.present(errorAlert, animated: true)
+                            }
+                        }
+                    })
+                }
+                picker.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel) { _ in
+                    onCancel()
+                })
+                presentingVC.present(picker, animated: true)
+            })
+        }
+
         alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel) { _ in
             onCancel()
         })
-        
+
         presentingVC.present(alert, animated: true)
     }
 }

@@ -757,11 +757,12 @@ private extension MyAppsViewController
         }
     }
     
-    func refresh(_ installedApps: [InstalledApp], completionHandler: @escaping ([String : Result<InstalledApp, Error>]) -> Void)
+    func refresh(_ installedApps: [InstalledApp], showFailureToast: Bool = true, completionHandler: @escaping ([String : Result<InstalledApp, Error>]) -> Void)
     {
         let group = AppManager.shared.refresh(installedApps, presentingViewController: self, group: self.isRefreshingAllApps ? self.refreshGroup : nil)
         group.completionHandler = { (results) in
             DispatchQueue.main.async {
+                guard showFailureToast else { return }
                 let failures = results.compactMapValues { (result) -> Error? in
                     switch result
                     {
@@ -924,15 +925,89 @@ private extension MyAppsViewController
             }
             self.reconfigureVisibleCells()
             
-            self.refresh(installedApps) { (result) in
-                DispatchQueue.main.async {
-                    self.isRefreshingAllApps = false
-                    if let activeAppsHeader = self.collectionView.supplementaryView(forElementKind: UICollectionView.elementKindSectionHeader, at: IndexPath(item: 0, section: Section.activeApps.rawValue)) as? InstalledAppsCollectionHeaderView {
-                        activeAppsHeader.button.isIndicatingActivity = false
-                        activeAppsHeader.button.accessibilityLabel = nil
-                    }
-                    self.reconfigureVisibleCells()
+            // Multi-account Refresh All: group apps by their bound account,
+            // switch to each account in turn and refresh its apps. One
+            // account failing (e.g. needs re-login) does not stop the rest.
+            // The originally active account is restored at the end.
+            let originalAccountIdentifier = MultiAccountManager.shared.activeAccountInfo()?.identifier
+            var groups: [(identifier: String?, appleID: String?, apps: [InstalledApp])] = []
+            for app in installedApps {
+                let identifier = app.team?.account?.identifier
+                if let index = groups.firstIndex(where: { $0.identifier == identifier }) {
+                    groups[index].apps.append(app)
+                } else {
+                    groups.append((identifier, app.team?.account?.appleID, [app]))
                 }
+            }
+            // Refresh the current account's group first.
+            groups.sort { ($0.identifier == originalAccountIdentifier) && ($1.identifier != originalAccountIdentifier) }
+
+            var successCount = 0
+            var failureCount = 0
+            var failedAccounts: [String] = []
+
+            for group in groups {
+                if let identifier = group.identifier, identifier != MultiAccountManager.shared.activeAccountInfo()?.identifier {
+                    do {
+                        try await MultiAccountManager.shared.switchToAccount(identifier: identifier)
+                    } catch {
+                        failureCount += group.apps.count
+                        if let appleID = group.appleID {
+                            failedAccounts.append(appleID)
+                        }
+                        debugLog("[RefreshAll] Skipping one account group: \(error.localizedDescription)")
+                        continue
+                    }
+                }
+
+                let results: [String: Result<InstalledApp, Error>] = await withCheckedContinuation { continuation in
+                    self.refresh(group.apps, showFailureToast: false) { results in
+                        continuation.resume(returning: results)
+                    }
+                }
+                var groupFailed = false
+                for result in results.values {
+                    switch result {
+                    case .success:
+                        successCount += 1
+                    case .failure(let error) where error is CancellationError:
+                        break
+                    case .failure:
+                        failureCount += 1
+                        groupFailed = true
+                    }
+                }
+                if groupFailed, let appleID = group.appleID, !failedAccounts.contains(appleID) {
+                    failedAccounts.append(appleID)
+                }
+            }
+
+            // Restore the account that was active before Refresh All.
+            if let originalAccountIdentifier = originalAccountIdentifier,
+               MultiAccountManager.shared.activeAccountInfo()?.identifier != originalAccountIdentifier {
+                try? await MultiAccountManager.shared.switchToAccount(identifier: originalAccountIdentifier)
+            }
+            self.activeTeam = try? await AuthManager.shared.getAuthenticatedTeam()
+
+            self.isRefreshingAllApps = false
+            if let activeAppsHeader = self.collectionView.supplementaryView(forElementKind: UICollectionView.elementKindSectionHeader, at: IndexPath(item: 0, section: Section.activeApps.rawValue)) as? InstalledAppsCollectionHeaderView {
+                activeAppsHeader.button.isIndicatingActivity = false
+                activeAppsHeader.button.accessibilityLabel = nil
+            }
+            self.reconfigureVisibleCells()
+            self.collectionView.reloadData()
+
+            if failureCount > 0 {
+                var detail = "成功 \(successCount) 个，失败 \(failureCount) 个。"
+                if !failedAccounts.isEmpty {
+                    detail += "账号 \(failedAccounts.joined(separator: "、")) 可能需要重新登录（设置 → 账号管理）。"
+                }
+                let toastView = ToastView(text: "Refresh All 完成", detailText: detail, opensLog: true)
+                toastView.preferredDuration = 5.0
+                toastView.show(in: self)
+            } else if groups.count > 1 {
+                let toastView = ToastView(text: "Refresh All 完成", detailText: "已跨 \(groups.count) 个账号刷新 \(successCount) 个 App。")
+                toastView.show(in: self)
             }
             
             #if !os(tvOS)
@@ -1195,8 +1270,29 @@ private extension MyAppsViewController
         Task { @MainActor in
             let previousProgress = AppManager.shared.refreshProgress(for: installedApp)
             guard previousProgress == nil else { return }
-            
+
+            // Refresh with the account this app is bound to, then restore
+            // whichever account was active before.
+            let originalAccountIdentifier = MultiAccountManager.shared.activeAccountInfo()?.identifier
+            if let boundIdentifier = installedApp.team?.account?.identifier,
+               boundIdentifier != originalAccountIdentifier {
+                do {
+                    try await MultiAccountManager.shared.switchToAccount(identifier: boundIdentifier)
+                } catch {
+                    ToastView(error: error).show(in: self)
+                    return
+                }
+            }
+
             self.refresh([installedApp]) { (results) in
+                Task { @MainActor in
+                    if let originalAccountIdentifier = originalAccountIdentifier,
+                       MultiAccountManager.shared.activeAccountInfo()?.identifier != originalAccountIdentifier {
+                        try? await MultiAccountManager.shared.switchToAccount(identifier: originalAccountIdentifier)
+                        self.activeTeam = try? await AuthManager.shared.getAuthenticatedTeam()
+                        self.collectionView.reloadData()
+                    }
+                }
                 // If an error occured, reload the section so the progress bar is no longer visible.
                 if results.values.contains(where: { $0.error != nil })
                 {
@@ -1204,7 +1300,7 @@ private extension MyAppsViewController
                         self.reconfigureVisibleCells()
                     }
                 }
-                
+
                 debugLog("Finished refreshing with results: \(results.map { ($0, $1.error?.localizedDescription ?? "success") })")
             }
         }
@@ -2083,6 +2179,12 @@ extension MyAppsViewController
                 else
                 {
                     footerView.textLabel.text = String(format: NSLocalizedString("%@ App IDs Remaining", comment: ""), NSNumber(value: remainingAppIDs))
+                }
+
+                // Multi-account: make clear whose quota this is.
+                if let account = MultiAccountManager.shared.activeAccountInfo(),
+                   MultiAccountManager.shared.listAccounts().count > 1 {
+                    footerView.textLabel.text = (footerView.textLabel.text ?? "") + " · 当前账号 \(account.appleID)"
                 }
                 
                 footerView.textLabel.isHidden = remainingAppIDs < 0

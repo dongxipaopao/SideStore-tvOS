@@ -85,6 +85,79 @@ public class Keychain
     @KeychainItem(key: "deviceUDID")
     public var deviceUDID: String?
 
+    // MARK: - Per-Account Credentials Storage (multi Apple ID)
+    //
+    // The legacy single-slot keys above remain the "active account" slot used by
+    // the existing signing pipeline. Each known account additionally keeps its
+    // own snapshot under `acct.<identifier>.<field>` so switching accounts is a
+    // snapshot swap. Values never leave the Keychain.
+
+    public enum AccountField: String, CaseIterable
+    {
+        case email
+        case password
+        case adsid
+        case xcodeToken
+        case signingCertificate
+        case signingCertificatePassword
+        case teamIdentifier
+    }
+
+    private func accountKey(_ field: AccountField, identifier: String) -> String
+    {
+        return "acct.\(identifier).\(field.rawValue)"
+    }
+
+    public func accountString(_ field: AccountField, identifier: String) -> String?
+    {
+        return try? self.keychain.getString(self.accountKey(field, identifier: identifier))
+    }
+
+    public func setAccountString(_ value: String?, field: AccountField, identifier: String)
+    {
+        let key = self.accountKey(field, identifier: identifier)
+        if let value = value {
+            try? self.keychain.set(value, key: key)
+        } else {
+            try? self.keychain.remove(key)
+        }
+    }
+
+    public func accountData(_ field: AccountField, identifier: String) -> Data?
+    {
+        return try? self.keychain.getData(self.accountKey(field, identifier: identifier))
+    }
+
+    public func setAccountData(_ value: Data?, field: AccountField, identifier: String)
+    {
+        let key = self.accountKey(field, identifier: identifier)
+        if let value = value {
+            try? self.keychain.set(value, key: key)
+        } else {
+            try? self.keychain.remove(key)
+        }
+    }
+
+    public func hasAccountCredentials(identifier: String) -> Bool
+    {
+        let hasEmail = self.accountString(.email, identifier: identifier) != nil
+        let hasSecret = self.accountString(.password, identifier: identifier) != nil
+            || self.accountString(.xcodeToken, identifier: identifier) != nil
+        return hasEmail && hasSecret
+    }
+
+    public func clearAccountCredentials(identifier: String, keepCertificate: Bool = false)
+    {
+        for field in AccountField.allCases
+        {
+            if keepCertificate && (field == .signingCertificate || field == .signingCertificatePassword) {
+                continue
+            }
+            try? self.keychain.remove(self.accountKey(field, identifier: identifier))
+        }
+        debugLog("[Keychain] Cleared stored credentials for one account (keepCertificate: \(keepCertificate)).")
+    }
+
     // MARK: - Dynamic Imported Certificates Storage
 
     public subscript(certificateSerial serial: String) -> Data? {

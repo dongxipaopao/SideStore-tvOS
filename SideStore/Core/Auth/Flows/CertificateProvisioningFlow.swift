@@ -48,6 +48,21 @@ final class CertificateProvisioningFlow: @unchecked Sendable {
     }
     
     private func performCertificateResolution(for team: ALTTeam) async throws -> ALTCertificate? {
+        // Multi-account: when adding/re-logging an account, the active cert
+        // slot was cleared so the previous account's certificate is not
+        // mistaken for a custom certificate. If this account has a stored
+        // certificate snapshot, restore it so portal matching finds the
+        // existing certificate instead of prompting to revoke it.
+        if CertificateManager.shared.activeCertificate == nil,
+           let accountIdentifier = team.account?.identifier,
+           let certData = Keychain.shared.accountData(.signingCertificate, identifier: accountIdentifier),
+           let storedCert = try? CertificateManager.parse(
+               certData,
+               password: Keychain.shared.accountString(.signingCertificatePassword, identifier: accountIdentifier)
+           ) {
+            try? CertificateManager.shared.setActiveCertificate(storedCert)
+        }
+
         let activeCert = CertificateManager.shared.activeCertificate?.certificate
         let isCustomCert = activeCert?.data.map { data in
             let details = parseCertificate(derData: data)
