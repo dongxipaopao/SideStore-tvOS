@@ -42,6 +42,8 @@ public enum MultiAccountError: LocalizedError
     case accountNotFound
     case needsRelogin(appleID: String)
     case cannotDeleteActiveAccount
+    case boundAccountMissing(appName: String)
+    case boundAccountNeedsRelogin(appName: String, appleID: String)
 
     public var errorDescription: String? {
         switch self
@@ -52,8 +54,25 @@ public enum MultiAccountError: LocalizedError
             return "账号 \(appleID) 需要重新登录后才能使用。"
         case .cannotDeleteActiveAccount:
             return "当前正在使用的账号不能删除，请先切换到其他账号。"
+        case .boundAccountMissing(let appName):
+            return "「\(appName)」已安装过，但它原来绑定的账号已被删除，无法自动用原账号覆盖安装。请先在设置 → Apple ID 账号管理里重新添加原账号，或卸载该 App 后再用其他账号安装（卸载会丢失数据）。"
+        case .boundAccountNeedsRelogin(let appName, let appleID):
+            return "「\(appName)」已安装过，原账号 \(appleID) 需要重新登录后才能覆盖安装。请先在设置 → Apple ID 账号管理里重新登录该账号。"
         }
     }
+}
+
+/// The account an already-installed app is bound to, for overwrite installs.
+public struct BoundInstallAccountInfo: Sendable
+{
+    public let appName: String
+    public let bundleIdentifier: String
+    /// nil when the bound account/team was deleted.
+    public let accountIdentifier: String?
+    public let appleID: String?
+    public let teamIdentifier: String?
+    public let hasCredentials: Bool
+    public let isActiveAccount: Bool
 }
 
 public final class MultiAccountManager: @unchecked Sendable
@@ -290,6 +309,136 @@ public final class MultiAccountManager: @unchecked Sendable
             }
         }
         try? await self.switchToAccount(identifier: previousIdentifier)
+    }
+
+    // MARK: - Overwrite installs (already-installed apps)
+
+    /// Finds the account an already-installed app with this bundle ID is
+    /// bound to. Matches the original bundle ID, the resigned (team-suffixed)
+    /// ID, a custom ID, or an incoming ID carrying a 10-character team suffix.
+    /// Returns nil when the app was never installed (current TV library).
+    @MainActor
+    public func boundInstallAccount(forBundleIdentifier bundleIdentifier: String) -> BoundInstallAccountInfo?
+    {
+        let context = DatabaseManager.shared.viewContext
+        let request = InstalledApp.fetchRequest() as NSFetchRequest<InstalledApp>
+        guard let installedApps = try? context.fetch(request) else { return nil }
+
+        let match = installedApps.first { app in
+            if app.bundleIdentifier == bundleIdentifier
+                || app.resignedBundleIdentifier == bundleIdentifier
+                || app.customBundleIdentifier == bundleIdentifier {
+                return true
+            }
+            // Incoming IPA already resigned elsewhere: <original>.<TEAMID>
+            let prefix = app.bundleIdentifier + "."
+            guard bundleIdentifier.hasPrefix(prefix) else { return false }
+            let suffix = String(bundleIdentifier.dropFirst(prefix.count))
+            if let teamIdentifier = app.team?.identifier, suffix == teamIdentifier {
+                return true
+            }
+            return suffix.count == 10 && suffix.allSatisfy { $0.isLetter || $0.isNumber }
+                && suffix == suffix.uppercased()
+        }
+        guard let app = match else { return nil }
+
+        let account = app.team?.account
+        let hasCredentials: Bool
+        if let account = account {
+            hasCredentials = Keychain.shared.hasAccountCredentials(identifier: account.identifier)
+                || (account.isActiveAccount && AuthManager.shared.isAuthenticated)
+        } else {
+            hasCredentials = false
+        }
+        return BoundInstallAccountInfo(
+            appName: app.name,
+            bundleIdentifier: app.bundleIdentifier,
+            accountIdentifier: account?.identifier,
+            appleID: account?.appleID,
+            teamIdentifier: app.team?.identifier,
+            hasCredentials: hasCredentials,
+            isActiveAccount: account?.isActiveAccount ?? false
+        )
+    }
+
+    // One-shot explicit override: the user was warned in the install dialog
+    // and still chose a different account for an already-installed app.
+    // The pipeline consumes it instead of switching back to the bound account.
+    private static let overrideBundleIDKey = "multiAccount.installOverride.bundleID"
+    private static let overrideAccountIDKey = "multiAccount.installOverride.accountID"
+    private static let overrideExpiryKey = "multiAccount.installOverride.expiry"
+
+    @MainActor
+    public func recordInstallAccountOverride(bundleIdentifier: String, accountIdentifier: String)
+    {
+        let defaults = UserDefaults.standard
+        defaults.set(bundleIdentifier, forKey: Self.overrideBundleIDKey)
+        defaults.set(accountIdentifier, forKey: Self.overrideAccountIDKey)
+        defaults.set(Date().addingTimeInterval(10 * 60), forKey: Self.overrideExpiryKey)
+    }
+
+    /// Clears the one-shot override once the install operation finishes.
+    /// Validation itself does not consume it: the pipeline checks before
+    /// signing and again after download (remote-URL installs).
+    @MainActor
+    public func clearInstallAccountOverride()
+    {
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: Self.overrideBundleIDKey)
+        defaults.removeObject(forKey: Self.overrideAccountIDKey)
+        defaults.removeObject(forKey: Self.overrideExpiryKey)
+    }
+
+    @MainActor
+    private func validateInstallAccountOverride(bundleIdentifier: String) -> Bool
+    {
+        let defaults = UserDefaults.standard
+        guard let recordedBundleID = defaults.string(forKey: Self.overrideBundleIDKey),
+              let recordedAccountID = defaults.string(forKey: Self.overrideAccountIDKey),
+              let expiry = defaults.object(forKey: Self.overrideExpiryKey) as? Date else {
+            return false
+        }
+        guard expiry > Date() else {
+            self.clearInstallAccountOverride()
+            return false
+        }
+        let bundleMatches = recordedBundleID == bundleIdentifier
+            || self.boundInstallAccount(forBundleIdentifier: bundleIdentifier)?.bundleIdentifier == recordedBundleID
+            || self.boundInstallAccount(forBundleIdentifier: recordedBundleID)?.bundleIdentifier == bundleIdentifier
+        guard bundleMatches else { return false }
+        return self.activeAccountInfo()?.identifier == recordedAccountID
+    }
+
+    /// Before signing an install/update/reinstall: if the app is already
+    /// installed, switch to its bound account so the overwrite keeps the
+    /// same team/certificate and preserves data. Throws (never silently
+    /// installs under another account) when the bound account is deleted
+    /// or needs re-login. Returns true when a switch happened.
+    /// Needs proper testing on device with two real Apple IDs.
+    @MainActor
+    @discardableResult
+    public func ensureBoundAccountForInstall(bundleIdentifier: String) async throws -> Bool
+    {
+        guard let bound = self.boundInstallAccount(forBundleIdentifier: bundleIdentifier) else {
+            return false
+        }
+        if self.validateInstallAccountOverride(bundleIdentifier: bundleIdentifier) {
+            debugLog("[MultiAccount] Explicit account override for overwrite install; keeping chosen account.")
+            return false
+        }
+        guard let accountIdentifier = bound.accountIdentifier, let appleID = bound.appleID else {
+            throw MultiAccountError.boundAccountMissing(appName: bound.appName)
+        }
+        guard bound.hasCredentials else {
+            throw MultiAccountError.boundAccountNeedsRelogin(appName: bound.appName, appleID: appleID)
+        }
+        if bound.isActiveAccount && AuthManager.shared.isAuthenticated {
+            self.snapshotActiveAccount()
+            return false
+        }
+        try await self.switchToAccount(identifier: accountIdentifier)
+        debugLog("[MultiAccount] Switched to bound account for overwrite install.")
+        return true
     }
 
     // MARK: - Deleting

@@ -189,6 +189,35 @@ final class PipelineRunner: Sendable
         }
         
         
+        /* Overwrite installs: already-installed apps must be signed with
+           their bound account (same team/certificate, data preserved).
+           Switch before preflight/signing; a deleted or logged-out bound
+           account fails explicitly instead of silently using another one.
+           Refresh operations are untouched (Refresh All groups by account). */
+        do {
+            for operation in operations {
+                switch operation {
+                case .install(_, let customID), .update(_, let customID), .reinstall(_, let customID):
+                    // Match by original bundle ID first, then custom ID.
+                    var bundleID = operation.bundleIdentifier
+                    if MultiAccountManager.shared.boundInstallAccount(forBundleIdentifier: bundleID) == nil,
+                       let customID = customID, !customID.isEmpty {
+                        bundleID = customID
+                    }
+                    _ = try await MultiAccountManager.shared.ensureBoundAccountForInstall(bundleIdentifier: bundleID)
+                default:
+                    break
+                }
+            }
+        } catch {
+            group.error = error
+            for operation in operations {
+                let elapsed = CFAbsoluteTimeGetCurrent() - group.operationStartTime
+                operation.logSummary(status: "FAILED", elapsed: elapsed, error: error)
+            }
+            throw error
+        }
+
         /* Preflight SideStore specific validations */
         let unhandledOperations = operations.filter { operation in
             let isSideStore = (operation.app as? ALTApplication)?.isAltStoreApp == true ||
@@ -259,6 +288,12 @@ final class PipelineRunner: Sendable
             // request update view context's in-mem coredata caches (coz we worked so far on bg context)
             Task { @MainActor in
                 DatabaseManager.shared.viewContext.processPendingChanges()
+                switch operation {
+                case .install, .update, .reinstall:
+                    MultiAccountManager.shared.clearInstallAccountOverride()
+                default:
+                    break
+                }
             }
         }
         do {

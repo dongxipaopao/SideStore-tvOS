@@ -453,7 +453,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
         }
     }
 
-    private static func readAppMetadata(from url: URL, packageType: PackageType) throws -> (bundleIdentifier: String, name: String) {
+    static func readAppMetadata(from url: URL, packageType: PackageType) throws -> (bundleIdentifier: String, name: String) {
         switch packageType {
         case .ipa:
             let reader = try Archive.Reader.open(at: url)

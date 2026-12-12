@@ -140,14 +140,34 @@ public enum InstallAppDialog {
             message = String(format: NSLocalizedString("Do you want to continue? This will download and install from:\n%@", comment: ""), ipaURL.absoluteString)
         }
         
-        self.presentConfirmation(
-            message: message,
-            from: presentingViewController,
-            onConfirm: onConfirm,
-            onCancel: onCancel
-        )
+        if ipaURL.isFileURL, let packageType = PackageType(url: ipaURL) {
+            // Read the real bundle ID off the main thread so an
+            // already-installed app can be matched to its bound account.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let bundleID = (try? AppManager.readAppMetadata(from: ipaURL, packageType: packageType))?.bundleIdentifier
+                DispatchQueue.main.async {
+                    self.presentConfirmation(
+                        message: message,
+                        bundleIdentifier: bundleID,
+                        from: presentingViewController,
+                        onConfirm: onConfirm,
+                        onCancel: onCancel
+                    )
+                }
+            }
+        } else {
+            // Remote URL: bundle ID unknown until download; the pipeline
+            // re-checks the bound account after downloading.
+            self.presentConfirmation(
+                message: message,
+                bundleIdentifier: nil,
+                from: presentingViewController,
+                onConfirm: onConfirm,
+                onCancel: onCancel
+            )
+        }
     }
-    
+
     public static func present(
         storeApp: StoreApp,
         from presentingViewController: UIViewController? = nil,
@@ -157,6 +177,7 @@ public enum InstallAppDialog {
         let message = String(format: NSLocalizedString("Do you want to continue? This will install \"%@\".", comment: ""), storeApp.name)
         self.presentConfirmation(
             message: message,
+            bundleIdentifier: storeApp.bundleIdentifier,
             from: presentingViewController,
             onConfirm: onConfirm,
             onCancel: onCancel
@@ -172,6 +193,7 @@ public enum InstallAppDialog {
         let message = String(format: NSLocalizedString("Do you want to continue? This will reinstall \"%@\".", comment: ""), installedApp.name)
         self.presentConfirmation(
             message: message,
+            bundleIdentifier: installedApp.bundleIdentifier,
             from: presentingViewController,
             onConfirm: onConfirm,
             onCancel: onCancel
@@ -180,11 +202,14 @@ public enum InstallAppDialog {
     
     private static func presentConfirmation(
         message: String,
+        bundleIdentifier: String?,
         from presentingViewController: UIViewController?,
         onConfirm: @escaping () -> Void,
         onCancel: @escaping () -> Void
     ) {
         guard UserDefaults.standard.isInstallConfirmationEnabled else {
+            // No dialog: the pipeline still switches to the bound account
+            // for already-installed apps before signing.
             onConfirm()
             return
         }
@@ -195,13 +220,23 @@ public enum InstallAppDialog {
             return
         }
 
-        // Multi-account: show which Apple ID will sign this install and
-        // allow picking another stored account. The chosen account becomes
-        // the active signing account, and the installed app records its team.
         let accounts = MultiAccountManager.shared.listAccounts().filter { $0.hasCredentials }
         let activeAccount = accounts.first(where: { $0.isActive })
+        // Already-installed app? It must overwrite under its bound account.
+        let bound = bundleIdentifier.flatMap {
+            MultiAccountManager.shared.boundInstallAccount(forBundleIdentifier: $0)
+        }
+
         var fullMessage = message
-        if let activeAccount = activeAccount {
+        if let bound = bound {
+            if let appleID = bound.appleID, bound.hasCredentials {
+                fullMessage += "\n\n已安装过，将使用原账号 \(appleID) 覆盖安装（保留数据）。"
+            } else if let appleID = bound.appleID {
+                fullMessage += "\n\n已安装过，原账号 \(appleID) 需要重新登录。请先在设置 → Apple ID 账号管理里重新登录该账号，再覆盖安装。"
+            } else {
+                fullMessage += "\n\n已安装过，但原账号已被删除。请先在设置 → Apple ID 账号管理里重新添加原账号，或卸载该 App 后再用其他账号安装（卸载会丢失数据）。"
+            }
+        } else if let activeAccount = activeAccount {
             fullMessage += "\n\n将使用账号：\(activeAccount.appleID)"
             if let remaining = activeAccount.remainingAppIDs {
                 fullMessage += "（剩余 App ID \(remaining) 个）"
@@ -214,54 +249,58 @@ public enum InstallAppDialog {
             preferredStyle: .alert
         )
 
-        alert.addAction(UIAlertAction(title: NSLocalizedString("Install", comment: ""), style: .default) { _ in
-            onConfirm()
-        })
+        let boundUsable = bound != nil && bound!.accountIdentifier != nil && bound!.hasCredentials
+        if bound == nil || boundUsable {
+            alert.addAction(UIAlertAction(title: NSLocalizedString("Install", comment: ""), style: .default) { _ in
+                // Switch to the bound account first (no-op if already active);
+                // the pipeline enforces this again before signing.
+                Task { @MainActor in
+                    do {
+                        if let bundleIdentifier = bundleIdentifier {
+                            _ = try await MultiAccountManager.shared.ensureBoundAccountForInstall(bundleIdentifier: bundleIdentifier)
+                        }
+                        onConfirm()
+                    } catch {
+                        self.presentSwitchError(error, from: presentingVC, onCancel: onCancel)
+                    }
+                }
+            })
+        }
 
-        if accounts.count > 1 {
-            alert.addAction(UIAlertAction(title: "切换账号安装…", style: .default) { _ in
-                let picker = UIAlertController(
-                    title: "选择签名账号",
-                    message: "安装的 App 会绑到所选账号，刷新时自动用该账号。",
-                    preferredStyle: .actionSheet
-                )
-                if let popover = picker.popoverPresentationController {
-                    popover.sourceView = presentingVC.view
-                    popover.sourceRect = CGRect(
-                        x: presentingVC.view.bounds.midX,
-                        y: presentingVC.view.bounds.midY,
-                        width: 0, height: 0
+        if accounts.count > 1 || (bound != nil && !boundUsable && !accounts.isEmpty) {
+            let pickerTitle = bound == nil ? "切换账号安装…" : "改用其他账号安装…"
+            alert.addAction(UIAlertAction(title: pickerTitle, style: .default) { _ in
+                if let bound = bound {
+                    // Warn before letting another team overwrite this app.
+                    let warning = UIAlertController(
+                        title: "改用其他账号覆盖？",
+                        message: "「\(bound.appName)」原来绑定的账号与所选账号不是同一个 team，覆盖安装可能失败或丢失数据。建议先卸载该 App 再换账号安装。仍要改选吗？",
+                        preferredStyle: .alert
+                    )
+                    warning.addAction(UIAlertAction(title: "仍要改选", style: .destructive) { _ in
+                        self.presentAccountPicker(
+                            accounts: accounts,
+                            bound: bound,
+                            bundleIdentifier: bundleIdentifier,
+                            from: presentingVC,
+                            onConfirm: onConfirm,
+                            onCancel: onCancel
+                        )
+                    })
+                    warning.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel) { _ in
+                        onCancel()
+                    })
+                    presentingVC.present(warning, animated: true)
+                } else {
+                    self.presentAccountPicker(
+                        accounts: accounts,
+                        bound: nil,
+                        bundleIdentifier: bundleIdentifier,
+                        from: presentingVC,
+                        onConfirm: onConfirm,
+                        onCancel: onCancel
                     )
                 }
-                for account in accounts {
-                    var title = account.appleID
-                    if account.isActive { title += "（当前）" }
-                    if let remaining = account.remainingAppIDs {
-                        title += " · 剩余 App ID \(remaining)"
-                    }
-                    picker.addAction(UIAlertAction(title: title, style: .default) { _ in
-                        Task { @MainActor in
-                            do {
-                                try await MultiAccountManager.shared.switchToAccount(identifier: account.identifier)
-                                onConfirm()
-                            } catch {
-                                let errorAlert = UIAlertController(
-                                    title: "切换账号失败",
-                                    message: error.localizedDescription,
-                                    preferredStyle: .alert
-                                )
-                                errorAlert.addAction(UIAlertAction(title: "好", style: .cancel) { _ in
-                                    onCancel()
-                                })
-                                presentingVC.present(errorAlert, animated: true)
-                            }
-                        }
-                    })
-                }
-                picker.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel) { _ in
-                    onCancel()
-                })
-                presentingVC.present(picker, animated: true)
             })
         }
 
@@ -270,5 +309,76 @@ public enum InstallAppDialog {
         })
 
         presentingVC.present(alert, animated: true)
+    }
+
+    private static func presentAccountPicker(
+        accounts: [MultiAccountInfo],
+        bound: BoundInstallAccountInfo?,
+        bundleIdentifier: String?,
+        from presentingVC: UIViewController,
+        onConfirm: @escaping () -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        let picker = UIAlertController(
+            title: "选择签名账号",
+            message: "安装的 App 会绑到所选账号，刷新时自动用该账号。",
+            preferredStyle: .actionSheet
+        )
+        if let popover = picker.popoverPresentationController {
+            popover.sourceView = presentingVC.view
+            popover.sourceRect = CGRect(
+                x: presentingVC.view.bounds.midX,
+                y: presentingVC.view.bounds.midY,
+                width: 0, height: 0
+            )
+        }
+        for account in accounts {
+            var title = account.appleID
+            if account.isActive { title += "（当前）" }
+            if let bound = bound, bound.accountIdentifier == account.identifier {
+                title += "（原账号）"
+            }
+            if let remaining = account.remainingAppIDs {
+                title += " · 剩余 App ID \(remaining)"
+            }
+            picker.addAction(UIAlertAction(title: title, style: .default) { _ in
+                Task { @MainActor in
+                    do {
+                        try await MultiAccountManager.shared.switchToAccount(identifier: account.identifier)
+                        // Explicit override for an already-installed app:
+                        // stop the pipeline switching back to the bound account.
+                        if let bound = bound, bound.accountIdentifier != account.identifier {
+                            MultiAccountManager.shared.recordInstallAccountOverride(
+                                bundleIdentifier: bundleIdentifier ?? bound.bundleIdentifier,
+                                accountIdentifier: account.identifier
+                            )
+                        }
+                        onConfirm()
+                    } catch {
+                        self.presentSwitchError(error, from: presentingVC, onCancel: onCancel)
+                    }
+                }
+            })
+        }
+        picker.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel) { _ in
+            onCancel()
+        })
+        presentingVC.present(picker, animated: true)
+    }
+
+    private static func presentSwitchError(
+        _ error: Error,
+        from presentingVC: UIViewController,
+        onCancel: @escaping () -> Void
+    ) {
+        let errorAlert = UIAlertController(
+            title: "切换账号失败",
+            message: error.localizedDescription,
+            preferredStyle: .alert
+        )
+        errorAlert.addAction(UIAlertAction(title: "好", style: .cancel) { _ in
+            onCancel()
+        })
+        presentingVC.present(errorAlert, animated: true)
     }
 }

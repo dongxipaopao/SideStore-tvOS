@@ -92,6 +92,17 @@ final class PipelineExecutor: @unchecked Sendable {
                                                     context: context)
                 let downloadedAppBundle = try await step.execute(parentProgress: progress)
                 context.targetAppBundle = downloadedAppBundle
+                // Remote-URL installs only reveal their real bundle ID after
+                // download. If it is already installed, switch to its bound
+                // account before any signing step runs.
+                switch appOperation {
+                case .install, .update, .reinstall:
+                    if try await MultiAccountManager.shared.ensureBoundAccountForInstall(bundleIdentifier: downloadedAppBundle.bundleIdentifier) {
+                        context.overrideSigningCertificate = CertificateManager.shared.activeCertificate?.certificate
+                    }
+                default:
+                    break
+                }
                 result = downloadedAppBundle
                 return nil
                 
