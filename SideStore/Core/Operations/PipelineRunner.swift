@@ -200,7 +200,10 @@ final class PipelineRunner: Sendable
                 case .install(_, let customID), .update(_, let customID), .reinstall(_, let customID):
                     // Match by original bundle ID first, then custom ID.
                     var bundleID = operation.bundleIdentifier
-                    if MultiAccountManager.shared.boundInstallAccount(forBundleIdentifier: bundleID) == nil,
+                    let hasBoundAccount = await MainActor.run {
+                        MultiAccountManager.shared.boundInstallAccount(forBundleIdentifier: bundleID) != nil
+                    }
+                    if !hasBoundAccount,
                        let customID = customID, !customID.isEmpty {
                         bundleID = customID
                     }
