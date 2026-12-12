@@ -84,7 +84,7 @@ actor RemotePlistService {
         return png
     }
     func completion() async throws {
-        let deadline = Date().addingTimeInterval(600)
+        let deadline = Date().addingTimeInterval(3600)
         for _ in 0..<4096 {
             try Task.checkCancellation()
             guard deadline > Date() else { throw TVPairError.timeout }

@@ -116,8 +116,13 @@ final class VerifyAppOperation: BasePipelineOperation<InstallAppOperationContext
         // Do nothing if source doesn't provide hash.
         guard let expectedHash = await $appVersion.sha256 else { return }
 
-        let data = try Data(contentsOf: ipaURL, options: .alwaysMapped)
-        let sha256Hash = SHA256.hash(data: data)
+        var hasher = SHA256()
+        let handle = try FileHandle(forReadingFrom: ipaURL)
+        defer { try? handle.close() }
+        while let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        let sha256Hash = hasher.finalize()
         let hashString = sha256Hash.compactMap { String(format: "%02x", $0) }.joined()
         
         verboseLog("[VerifyAppOperation] Comparing app hash (\(hashString)) against expected hash (\(expectedHash))...")

@@ -181,7 +181,18 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
         }
         
         try FileManager.default.createDirectory(at: self.temporaryDirectory, withIntermediateDirectories: true, attributes: nil)
-        
+
+        // A large IPA needs room for the extracted bundle plus the
+        // repacked signed IPA (roughly 3x the package size). Fail early
+        // with a clear message instead of dying mid-extraction.
+        if resourceValues.isDirectory != true,
+           let packageSize = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+           packageSize > 536_870_912,
+           let free = (try? self.temporaryDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage,
+           free < Int64(packageSize) * 3 {
+            throw OperationError.missingAppBundle(reason: "Not enough free space for this \(packageSize / 1_048_576) MB package: about \(packageSize * 3 / 1_048_576) MB free is needed to extract, sign and repack it, but only \(free / 1_048_576) MB is available. Free up space and retry.")
+        }
+
         let appBundleURL: URL
         
         if resourceValues.isDirectory == true {
@@ -204,7 +215,12 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
         }
         
         guard let appBundle = ALTApplication(fileURL: appBundleURL) else {
-            throw OperationError.missingAppBundle(reason: "Could not load unzipped app bundle at '\(appBundleURL.lastPathComponent)'")
+            // Say what is actually missing so a screenshot is diagnosable:
+            // Info.plist absent vs unparseable vs no bundle identifier.
+            let plistURL = appBundleURL.appendingPathComponent("Info.plist")
+            let plistSize = (try? FileManager.default.attributesOfItem(atPath: plistURL.path)[.size] as? NSNumber)?.int64Value
+            let contents = (try? FileManager.default.contentsOfDirectory(atPath: appBundleURL.path))?.sorted().prefix(12).joined(separator: ", ") ?? "unreadable"
+            throw OperationError.missingAppBundle(reason: "Could not load unzipped app bundle at '\(appBundleURL.lastPathComponent)' (Info.plist: \(plistSize.map { "\($0) bytes" } ?? "missing"); contents: \(contents))")
         }
 
         // perform cleanup of the temp files

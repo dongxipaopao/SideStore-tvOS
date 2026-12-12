@@ -36,7 +36,9 @@ final class SendAppOperation: BasePipelineOperation<InstallAppOperationContext, 
             if self.isCancelled || Task.isCancelled { throw CancellationError() }
             switch event {
             case let .uploading(completed, total):
-                self.setProgress(10 + Int64(Double(completed) / Double(max(total, 1)) * 80))
+                let percent = 10 + Int64(Double(completed) / Double(max(total, 1)) * 80)
+                guard percent != self.progress.completedUnitCount else { return }
+                self.setProgress(percent)
             case .closingFile: self.setProgress(95)
             default: break
             }

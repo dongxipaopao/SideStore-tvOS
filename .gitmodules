@@ -2,6 +2,6 @@
 
 [submodule "Dependencies/SideSign"]
 	path = Dependencies/SideSign
-	url = https://github.com/SideStore/SideSign
+	url = https://github.com/dongxipaopao/SideSign
 	branch = main
 

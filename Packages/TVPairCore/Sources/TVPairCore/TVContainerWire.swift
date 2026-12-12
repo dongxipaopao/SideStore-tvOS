@@ -89,7 +89,7 @@ public enum TVContainerWire {
         fresh.removeAllCachedResourceValues()
         let values = try fresh.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true else { throw WireError.invalidFile }
-        let maximum: UInt64 = action == .uploadIPA ? 2_147_483_648 : 4_194_304
+        let maximum: UInt64 = action == .uploadIPA ? 17_179_869_184 : 4_194_304
         guard let length = values.fileSize, length > 0, UInt64(length) <= maximum else { throw WireError.invalidSize }
         return UInt64(length)
     }

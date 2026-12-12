@@ -172,7 +172,10 @@ final class TVContainerWireTests: XCTestCase {
         XCTAssertEqual(try TVContainerWire.validate(file: file, action: .uploadIPA), 4_194_305)
         XCTAssertThrowsError(try TVContainerWire.validate(file: file, filename: String(repeating: "é", count: 101), action: .uploadIPA))
         XCTAssertNoThrow(try TVContainerWire.validate(file: file, filename: String(repeating: "é", count: 98) + ".ipa", action: .uploadIPA))
-        try handle.truncate(atOffset: 2_147_483_649)
+        // Large game IPAs exceed 2 GiB; the cap is 16 GiB.
+        try handle.truncate(atOffset: 2_576_980_378)
+        XCTAssertEqual(try TVContainerWire.validate(file: file, action: .uploadIPA), 2_576_980_378)
+        try handle.truncate(atOffset: 17_179_869_185)
         XCTAssertThrowsError(try TVContainerWire.validate(file: file, action: .uploadIPA))
     }
 
