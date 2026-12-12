@@ -315,11 +315,27 @@ private extension FetchProvisioningProfilesOperation{
             return appID
         }
         
-        for group in applicationGroups {
-            if group.contains("$(APP_GROUP_IDENTIFIER)") {
-                self.debugLog("[FetchProvisioningProfiles] Error: Application group contains raw placeholder '$(APP_GROUP_IDENTIFIER)': \(group)")
-                throw OperationError.invalidParameters("Application group '\(group)' contains raw placeholder '$(APP_GROUP_IDENTIFIER)'.")
+        // Some IPAs (e.g. Provenance) ship entitlements with unexpanded Xcode
+        // build-setting placeholders like "group.$(APP_GROUP_IDENTIFIER)".
+        // Expand known variables to the app's bundle ID and drop groups that
+        // still contain a placeholder instead of failing the whole install.
+        applicationGroups = applicationGroups.compactMap { group in
+            var expanded = group
+                .replacingOccurrences(of: "$(APP_GROUP_IDENTIFIER)", with: bundleID)
+                .replacingOccurrences(of: "$(PRODUCT_BUNDLE_IDENTIFIER)", with: bundleID)
+                .replacingOccurrences(of: "$(BUNDLE_IDENTIFIER)", with: bundleID)
+            if expanded.contains("$(") {
+                self.debugLog("[FetchProvisioningProfiles] Dropping application group with raw placeholder: \(group)")
+                return nil
             }
+            if expanded != group {
+                self.debugLog("[FetchProvisioningProfiles] Expanded application group placeholder: \(group) -> \(expanded)")
+            }
+            return expanded
+        }
+        if applicationGroups.isEmpty {
+            verboseLog("[FetchProvisioningProfiles] No usable app groups after placeholder expansion, skipping assignment.")
+            return appID
         }
         
         if targetAppBundle.isAltStoreApp {
