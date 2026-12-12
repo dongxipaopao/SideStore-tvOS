@@ -328,6 +328,11 @@ private extension FetchProvisioningProfilesOperation{
                 self.debugLog("[FetchProvisioningProfiles] Dropping application group with raw placeholder: \(group)")
                 return nil
             }
+            // A bare "$(APP_GROUP_IDENTIFIER)" expands to just the bundle ID,
+            // but Apple requires app group identifiers to start with "group.".
+            if !expanded.isEmpty && !expanded.hasPrefix("group.") {
+                expanded = "group." + expanded
+            }
             if expanded != group {
                 self.debugLog("[FetchProvisioningProfiles] Expanded application group placeholder: \(group) -> \(expanded)")
             }
@@ -465,7 +470,9 @@ private extension FetchProvisioningProfilesOperation{
             }
         }
 
-        return groupIdentifier + "." + team.identifier
+        // Apple rejects app group identifiers without the "group." prefix.
+        let prefixedGroupIdentifier = groupIdentifier.hasPrefix("group.") ? groupIdentifier : "group." + groupIdentifier
+        return prefixedGroupIdentifier + "." + team.identifier
     }
 }
 
