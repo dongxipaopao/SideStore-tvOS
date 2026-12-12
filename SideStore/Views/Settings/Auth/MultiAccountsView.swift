@@ -236,9 +236,14 @@ private struct MultiAccountRow: View
             Text(self.account.appleID)
                 .font(.body.weight(weight))
                 .foregroundColor(.primary)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+                .fixedSize(horizontal: false, vertical: true)
             Text(self.detail)
                 .font(.caption)
                 .foregroundColor(.secondary)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

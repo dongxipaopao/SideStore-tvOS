@@ -215,6 +215,15 @@ class MyAppsViewController: UICollectionViewController
     override func viewDidLayoutSubviews()
     {
         super.viewDidLayoutSubviews()
+
+        // Keep the last section (App IDs footer) clear of the floating tab bar.
+        let tabBarHeight = self.tabBarController?.tabBar.frame.height ?? 0
+        let bottomInset = tabBarHeight + 24
+        if self.collectionView.contentInset.bottom != bottomInset
+        {
+            self.collectionView.contentInset.bottom = bottomInset
+            self.collectionView.verticalScrollIndicatorInsets.bottom = bottomInset
+        }
     }
 
     override func viewDidAppear(_ animated: Bool)
@@ -2184,7 +2193,7 @@ extension MyAppsViewController
                 // Multi-account: make clear whose quota this is.
                 if let account = MultiAccountManager.shared.activeAccountInfo(),
                    MultiAccountManager.shared.listAccounts().count > 1 {
-                    footerView.textLabel.text = (footerView.textLabel.text ?? "") + " · 当前账号 \(account.appleID)"
+                    footerView.textLabel.text = (footerView.textLabel.text ?? "") + "\n当前账号 \(account.appleID)"
                 }
                 
                 footerView.textLabel.isHidden = remainingAppIDs < 0
@@ -2628,7 +2637,10 @@ extension MyAppsViewController: UICollectionViewDelegateFlowLayout
 
             // NOTE: double dequeue of cell has been discontinued
             // TODO: Using harcoded value until this is fixed
-            return CGSize(width: collectionView.bounds.width, height: 60.5)
+            // Taller when the footer also shows the current account email
+            // on its own line (multi-account).
+            let showsAccount = MultiAccountManager.shared.listAccounts().count > 1
+            return CGSize(width: collectionView.bounds.width, height: showsAccount ? 92 : 64)
         }
         
         switch section

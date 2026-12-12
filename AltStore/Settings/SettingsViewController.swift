@@ -254,7 +254,17 @@ final class SettingsViewController: UITableViewController
         self.versionLabel.lineBreakMode = .byWordWrapping
         self.versionLabel.setNeedsUpdateConstraints()
         
-        self.tableView.contentInset.bottom = 40
+        // Account value labels (long email / type) shrink to fit one line
+        // instead of clipping.
+        for label in [self.accountNameLabel, self.accountEmailLabel, self.accountTypeLabel]
+        {
+            label?.numberOfLines = 1
+            label?.adjustsFontSizeToFitWidth = true
+            label?.minimumScaleFactor = 0.7
+            label?.lineBreakMode = .byTruncatingTail
+        }
+
+        self.tableView.contentInset.bottom = 96
         
         self.update()
         
@@ -962,8 +972,16 @@ extension SettingsViewController
         if Section.allCases[indexPath.section] == .account && indexPath.row == 3 && self.accountStatus != .completed {
             return AccountVerificationRow.preferredHeight
         }
-        if Section.allCases[indexPath.section] == .account && indexPath.row == self.accountBaseRowCount {
-            return 56
+        if Section.allCases[indexPath.section] == .account {
+            if indexPath.row == self.accountBaseRowCount {
+                // Title + subtitle: needs more than a single-line row.
+                return 72
+            }
+            if indexPath.row < 3 {
+                // Name / Email / Type: pin the storyboard height so the
+                // Type row is never squeezed by the appended extra row.
+                return 51
+            }
         }
         let effectiveIndexPath: IndexPath
         if Section.allCases[indexPath.section] == .advancedSettings {
@@ -1029,21 +1047,29 @@ extension SettingsViewController
         }
 
         if Section.allCases[indexPath.section] == .account && indexPath.row == self.accountBaseRowCount {
-            let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+            let cell = InsetGroupTableViewCell(style: .subtitle, reuseIdentifier: nil)
+            cell.style = .bottom
+            cell.isSelectable = true
             var content = cell.defaultContentConfiguration()
             content.text = "Apple ID 账号管理（多账号）"
             content.textProperties.font = UIFont.systemFont(ofSize: 17, weight: .semibold)
+            content.textProperties.numberOfLines = 1
+            content.textProperties.adjustsFontSizeToFitWidth = true
+            content.textProperties.minimumScaleFactor = 0.85
             let accountCount = MultiAccountManager.shared.listAccounts().count
             content.secondaryText = accountCount > 1
                 ? "已登录 \(accountCount) 个账号，点选切换签名账号"
                 : "添加第二个账号，突破单账号 App 数量限制"
             content.secondaryTextProperties.font = UIFont.preferredFont(forTextStyle: .caption1)
             content.secondaryTextProperties.color = .secondaryLabel
+            content.secondaryTextProperties.numberOfLines = 2
             content.image = UIImage(systemName: "person.2.circle.fill")
             content.imageProperties.tintColor = .altPrimary
+            content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 30, bottom: 12, trailing: 15)
             cell.contentConfiguration = content
             cell.accessoryType = .disclosureIndicator
             cell.backgroundColor = .clear
+            cell.contentView.backgroundColor = .clear
             return cell
         }
         

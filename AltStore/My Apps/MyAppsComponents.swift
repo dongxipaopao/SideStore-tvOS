@@ -61,6 +61,31 @@ final class InstalledAppsCollectionFooterView: UICollectionReusableView
 {
     @IBOutlet var textLabel: UILabel!
     @IBOutlet var button: UIButton!
+
+    override func awakeFromNib()
+    {
+        super.awakeFromNib()
+
+        // The App ID line can carry the current account email (multi-account),
+        // which is far wider than one line: wrap instead of overflowing both
+        // edges, and keep the stack inside the footer margins.
+        self.textLabel.numberOfLines = 0
+        self.textLabel.lineBreakMode = .byWordWrapping
+        self.textLabel.textAlignment = .center
+        self.textLabel.adjustsFontSizeToFitWidth = true
+        self.textLabel.minimumScaleFactor = 0.8
+        self.textLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        if let stackView = self.textLabel.superview as? UIStackView
+        {
+            stackView.spacing = 4
+            stackView.alignment = .center
+            NSLayoutConstraint.activate([
+                stackView.leadingAnchor.constraint(equalTo: self.leadingAnchor, constant: 20),
+                stackView.trailingAnchor.constraint(equalTo: self.trailingAnchor, constant: -20)
+            ])
+        }
+    }
 }
 
 final class NoUpdatesCollectionViewCell: UICollectionViewCell
