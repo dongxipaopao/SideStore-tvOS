@@ -355,7 +355,10 @@ public extension InstalledApp
                 return icon
             }
             
-            if let cached = UIImage(contentsOfFile: cachedIconURL.path) { return cached }
+            // A cached icon fetched from the TV can be solid black when
+            // the app's flattened rendition is undecodable; fall through
+            // to the bundle (loose PNGs) instead of showing the black tile.
+            if let cached = UIImage(contentsOfFile: cachedIconURL.path), !TVAppIcon.isBlank(cached) { return cached }
             return TVAppIcon.load(bundleURL: fileURL)
         }.value
         if let localIcon { return localIcon }

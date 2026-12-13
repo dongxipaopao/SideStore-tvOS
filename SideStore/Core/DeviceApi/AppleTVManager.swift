@@ -351,7 +351,14 @@ final class AppleTVManager: ObservableObject {
                 for request in requests {
                     try Task.checkCancellation()
                     let png = try await connection.appIconPNG(bundleIdentifier: request.bundleIdentifier)
-                    guard UIImage(data: png) != nil else { continue }
+                    // The TV hands back a solid black PNG for an app whose
+                    // flattened icon rendition is undecodable; caching it
+                    // would shadow the bundle's loose-PNG artwork. Drop any
+                    // previously cached black icon instead.
+                    guard let fetched = UIImage(data: png), !TVAppIcon.isBlank(fetched) else {
+                        if (try? FileManager.default.removeItem(at: request.destination)) != nil { changed = true }
+                        continue
+                    }
                     try FileManager.default.createDirectory(at: request.destination.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try png.write(to: request.destination, options: .atomic)
                     changed = true
