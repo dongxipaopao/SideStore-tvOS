@@ -79,25 +79,25 @@ final class RemoteAppServicesTests: XCTestCase {
         try Data(repeating: 0xa5, count: 70_000).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         var replies = afc(0, 14, RemoteAFC.u64(7))
-        for sequence in 1...4 { replies += afc(UInt64(sequence), 1, RemoteAFC.u64(0)) }
+        for sequence in 1...3 { replies += afc(UInt64(sequence), 1, RemoteAFC.u64(0)) }
         let wire = AppWire(replies)
         let progress = UploadProgressRecorder()
         try await RemoteAFC(stream: wire).upload(file, path: "PublicStaging/test.ipa") { event in await progress.record(event) }
         let completed = await progress.completed
-        XCTAssertEqual(completed, [0, 32_768, 65_536, 70_000], "Count only bytes acknowledged by AFC")
+        XCTAssertEqual(completed, [0, 65_024, 70_000], "Count only bytes acknowledged by AFC")
         var bytes = wire.sent
         var writes = 0, totalPayload = 0
         while !bytes.isEmpty {
             let total = Int(RemoteAFC.number(bytes, 8)), header = Int(RemoteAFC.number(bytes, 16)), opcode = RemoteAFC.number(bytes, 32)
             if opcode == 16 {
                 XCTAssertEqual(header, 48)
-                XCTAssertLessThanOrEqual(total - header, 32_768)
+                XCTAssertLessThanOrEqual(total - header, 65_024)
                 XCTAssertEqual(RemoteAFC.number(bytes, 40), 7)
                 writes += 1; totalPayload += total - header
             }
             bytes.removeFirst(total)
         }
-        XCTAssertEqual(writes, 3); XCTAssertEqual(totalPayload, 70_000)
+        XCTAssertEqual(writes, 2); XCTAssertEqual(totalPayload, 70_000)
         XCTAssertEqual(wire.remaining, 0)
     }
     func testRejectedWriteStopsProgressAndAbortsWithoutWaitingForCleanup() async throws {
