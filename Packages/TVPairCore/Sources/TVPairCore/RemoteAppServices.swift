@@ -99,7 +99,7 @@ actor RemotePlistService {
     }
 }
 
-/// Bounded AFC client. Uploads use 32 KiB chunks, below the POC's tunnel
+/// Bounded AFC client. Uploads use ~64 KiB chunks, below the POC's tunnel
 /// write limit, with several writes in flight (see `upload`); other
 /// operations stay strictly request/response. No whole-app read or local
 /// VPN interface is needed.
@@ -174,20 +174,22 @@ actor RemoteAFC {
             var completed: Int64 = 0
             try await progress(.uploading(completed: 0, total: Int64(length)))
             // Pipeline several writes instead of paying a full round trip per
-            // 32 KiB chunk: the TV acknowledges writes in sequence order, so
-            // keep up to `window` in flight and read acks oldest-first.
-            // Chunk size is unchanged (tunnel write limit) and progress still
-            // counts only acknowledged bytes. Needs proper testing on
+            // chunk: the TV acknowledges writes in sequence order, so keep
+            // up to `window` in flight and read acks oldest-first. Chunks
+            // are 65,024 bytes, the largest payload that fits the 65,535
+            // AFC packet cap (40-byte header + 8-byte file handle), double
+            // the old 32 KiB; progress still counts only acknowledged
+            // bytes. Needs proper testing on
             // physical tvOS: if the AFC shim does not accept pipelined
             // writes, the per-ack timeout below fails the upload (and the
             // catch cancels the stream) instead of hanging.
-            let window = 16
+            let window = 32
             var inFlight: [(id: UInt64, count: Int)] = []
             var exhausted = false
             while !exhausted || !inFlight.isEmpty {
                 while inFlight.count < window && !exhausted {
                     guard deadline > Date() else { throw TVPairError.timeout }
-                    guard let bytes = try file.read(upToCount: 32_768), !bytes.isEmpty else { exhausted = true; break }
+                    guard let bytes = try file.read(upToCount: 65_024), !bytes.isEmpty else { exhausted = true; break }
                     let id = try await sendPacket(16, header: opened, payload: bytes, timeout: min(120, deadline.timeIntervalSinceNow))
                     inFlight.append((id: id, count: bytes.count))
                 }
