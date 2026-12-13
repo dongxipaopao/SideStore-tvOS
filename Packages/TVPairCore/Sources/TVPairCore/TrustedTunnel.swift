@@ -92,7 +92,7 @@ actor TunnelTCPStream {
         destinationPort = port; sequence = UInt32.random(in: 0...UInt32.max)
         segmentPayloadLimit = min(16_384, max(256, configuration.mtu - 60))
     }
-    func emit(flags: UInt8, payload: Data = Data(), sequence explicitSequence: UInt32? = nil) async throws {
+    func makePacket(flags: UInt8, payload: Data = Data(), sequence explicitSequence: UInt32? = nil) -> Data {
         // We offer window scale 8 in the SYN. 4096 << 8 is exactly the 1 MiB
         // receive-buffer bound enforced by consume(); if the peer does not
         // negotiate scaling, later ACKs advertise the plain 64 KiB window.
@@ -104,8 +104,13 @@ actor TunnelTCPStream {
             let raw = peerWindowScale == nil ? available : available >> 8
             advertisedWindow = UInt16(min(65_535, raw))
         }
-        let packet = IPv6TCPPacket.make(source: source, destination: destination, sourcePort: sourcePort, destinationPort: destinationPort, sequence: explicitSequence ?? sequence, acknowledgement: acknowledgement, flags: flags, payload: payload, advertisedWindow: advertisedWindow, windowScale: flags & 2 != 0 ? 8 : nil)
-        try await upstream.send(packet, timeout: 10)
+        // Advertise the full tunnel segment size as MSS, not the 1220-byte
+        // IPv6-minimum default: the carrier is a reliable byte stream with
+        // a ~16 KB MTU, so small segments only multiply per-packet work.
+        return IPv6TCPPacket.make(source: source, destination: destination, sourcePort: sourcePort, destinationPort: destinationPort, sequence: explicitSequence ?? sequence, acknowledgement: acknowledgement, flags: flags, payload: payload, advertisedWindow: advertisedWindow, windowScale: flags & 2 != 0 ? 8 : nil, maximumSegmentSize: segmentPayloadLimit)
+    }
+    func emit(flags: UInt8, payload: Data = Data(), sequence explicitSequence: UInt32? = nil) async throws {
+        try await upstream.send(makePacket(flags: flags, payload: payload, sequence: explicitSequence), timeout: 10)
     }
     private func updateWindow(_ segment: IPv6TCPPacket.Segment) {
         // Before connect() records the peer's shift this is the SYN-ACK,
@@ -173,48 +178,55 @@ actor TunnelTCPStream {
         guard !sending else { throw TVPairError.malformed("concurrent TCP send") }
         sending = true; defer { sending = false }
         let deadline = Date().addingTimeInterval(timeout)
-        let original = sequence
         var sent = 0
-        var acknowledged = 0
-        // True sliding window: keep sending while unacknowledged bytes are
-        // below the peer's (scaled) advertised window, and only wait for an
-        // ACK when the window is full, is zero, or everything is in flight.
-        // ACKs may also arrive via receiveWhileIdle while emit() is suspended,
-        // so progress is read from highestAcknowledgement rather than only
-        // from segments this loop receives itself. No retransmission: the
-        // CDTunnel carrier underneath is a reliable byte stream.
-        while acknowledged < data.count {
+        var batch = Data()
+        batch.reserveCapacity(262_144)
+        // Sliding window with coalesced carrier writes, returning once the
+        // bytes are on the wire instead of waiting for their ACKs: the old
+        // loop paid a full round trip per write (measured ~2.2 MB/s on a
+        // LAN), which also made the AFC pipelining above it useless.
+        // Unacknowledged bytes are tracked stream-wide via
+        // highestAcknowledgement, so back-to-back writes share one window;
+        // we only wait for an ACK when that window is full. Segments are
+        // batched into one carrier write (the CDTunnel stream frames IPv6
+        // packets by their length fields, so concatenation is safe).
+        // No retransmission: the carrier underneath is reliable.
+        while sent < data.count {
             try Task.checkCancellation()
             guard deadline > Date() else { throw TVPairError.timeout }
             guard !ended else { throw TVPairError.closed }
-            if let highestAcknowledgement {
-                let distance = highestAcknowledgement &- original
-                if distance <= UInt32(sent) {
-                    acknowledged = max(acknowledged, Int(distance))
-                } else if distance < 0x8000_0000 {
-                    throw TVPairError.malformed("TCP acknowledgement outside send range")
-                }
-                // Older cumulative ACKs are normal, including across writes.
+            let unacknowledged = sequence &- (highestAcknowledgement ?? sequence)
+            guard unacknowledged < 0x8000_0000 else {
+                throw TVPairError.malformed("TCP acknowledgement outside send range")
             }
-            if acknowledged == data.count { break }
-            let inFlight = sent - acknowledged
-            let usable = max(0, window - inFlight)
-            if sent < data.count, usable > 0 {
+            let usable = max(0, window - Int(unacknowledged))
+            if usable > 0 {
                 let count = min(peerMaximumSegmentSize, usable, data.count - sent)
                 let packetSequence = sequence
-                // Reserve the sequence range before suspending in emit(), so
-                // an ACK routed in through receiveWhileIdle in the meantime
-                // is accounted against the right in-flight total.
+                // Reserve the sequence range before any suspension, so an
+                // ACK routed in through receiveWhileIdle meanwhile is
+                // accounted against the right in-flight total.
                 sequence &+= UInt32(count); sent += count
                 let fillsWindow = count == usable
-                try await emit(flags: sent == data.count || fillsWindow ? 0x18 : 0x10,
-                               payload: data.subdata(in: (sent - count)..<sent),
-                               sequence: packetSequence)
+                batch.append(makePacket(flags: sent == data.count || fillsWindow ? 0x18 : 0x10,
+                                        payload: data.subdata(in: (sent - count)..<sent),
+                                        sequence: packetSequence))
+                if batch.count >= 262_144 {
+                    try await upstream.send(batch, timeout: max(0.001, deadline.timeIntervalSinceNow))
+                    batch.removeAll(keepingCapacity: true)
+                }
                 continue
+            }
+            if !batch.isEmpty {
+                try await upstream.send(batch, timeout: max(0.001, deadline.timeIntervalSinceNow))
+                batch.removeAll(keepingCapacity: true)
             }
             let segment = try await receive(deadline: deadline)
             try await consume(segment)
             guard !ended else { throw TVPairError.closed }
+        }
+        if !batch.isEmpty {
+            try await upstream.send(batch, timeout: max(0.001, deadline.timeIntervalSinceNow))
         }
     }
     func readExactly(_ count: Int, timeout: TimeInterval) async throws -> Data {
@@ -307,11 +319,12 @@ enum IPv6TCPPacket {
         while sum >> 16 != 0 { sum = (sum & 65535) + (sum >> 16) }
         return ~UInt16(sum)
     }
-    static func make(source: Data, destination: Data, sourcePort: UInt16, destinationPort: UInt16, sequence: UInt32, acknowledgement: UInt32, flags: UInt8, payload: Data, advertisedWindow: UInt16 = 65535, windowScale: UInt8? = nil) -> Data {
+    static func make(source: Data, destination: Data, sourcePort: UInt16, destinationPort: UInt16, sequence: UInt32, acknowledgement: UInt32, flags: UInt8, payload: Data, advertisedWindow: UInt16 = 65535, windowScale: UInt8? = nil, maximumSegmentSize: Int = 1220) -> Data {
         let syn = flags & 2 != 0
         var options = Data()
         if syn {
-            options += Data([2, 4, 4, 0xc4]) // MSS 1220, fits IPv6 minimum MTU.
+            let mss = UInt16(min(max(maximumSegmentSize, 256), 65_535))
+            options += Data([2, 4, UInt8(mss >> 8), UInt8(mss & 255)])
             if let windowScale {
                 // Window Scale plus a NOP keeps options 4-byte aligned:
                 // 8 option bytes, a 28-byte header, data offset 7 (0x70).
