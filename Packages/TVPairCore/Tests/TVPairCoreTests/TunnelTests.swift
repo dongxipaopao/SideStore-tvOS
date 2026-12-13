@@ -54,7 +54,11 @@ final class TunnelTests: XCTestCase {
         let tunnel = TrustedTunnel(transport: carrier, configuration: TunnelConfiguration(clientAddress: "fd00::1", serverAddress: "fd00::2", rsdPort: 1234, mtu: 16000))
         let stream = try TunnelTCPTransport(tunnel: tunnel)
         try await stream.connect(timeout: 1)
-        do { try await stream.send(Data(repeating: 1, count: 32_768), timeout: 0.1); XCTFail("Missing ACK must fail") }
+        // The first write fills the advertised window without waiting for
+        // its ACK; the next write has no window left and must time out
+        // instead of reporting success.
+        try await stream.send(Data(repeating: 1, count: 65_535), timeout: 0.1)
+        do { try await stream.send(Data(repeating: 1, count: 1), timeout: 0.1); XCTFail("Missing ACK must fail") }
         catch { XCTAssertEqual(error as? TVPairError, .timeout) }
     }
     func testInterleavedRSDDataIsBufferedWhileOpeningDeveloperStream() async throws {
@@ -104,6 +108,16 @@ private actor BulkTunnelPeer: ByteTransport {
     func connect(timeout: TimeInterval) async throws {}
     nonisolated func cancel() {}
     func send(_ data: Data, timeout: TimeInterval) async throws {
+        // Carrier writes may coalesce several IPv6 packets; split by the
+        // payload-length field like the real CDTunnel stream framing.
+        var rest = data.zeroBased
+        while !rest.isEmpty {
+            let count = 40 + (Int(rest[4]) << 8 | Int(rest[5]))
+            try await handle(Data(rest.prefix(count)))
+            rest = Data(rest.dropFirst(count))
+        }
+    }
+    private func handle(_ data: Data) async throws {
         let segment = try IPv6TCPPacket.parse(data)
         func reply(_ acknowledgement: UInt32, flags: UInt8) -> Data {
             var packet = IPv6TCPPacket.make(source: data.subdata(in: 24..<40), destination: data.subdata(in: 8..<24), sourcePort: segment.destinationPort, destinationPort: segment.sourcePort, sequence: flags == 0x12 ? 100 : 101, acknowledgement: acknowledgement, flags: flags, payload: Data(), advertisedWindow: window, windowScale: flags == 0x12 ? windowScale.map { UInt8($0) } : nil)
