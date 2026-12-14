@@ -408,10 +408,13 @@ final class AppleTVManager: ObservableObject {
               let dictionary = try PropertyListSerialization.propertyList(from: profile.data.subdata(in: start.lowerBound..<end.upperBound), format: nil) as? [String: Any] else {
             throw OperationError.invalidParameters("Cannot inspect the provisioning profile's platform.")
         }
+        // Enterprise in-house profiles may provision all devices instead of
+        // listing UDIDs; either form is acceptable for the selected TV.
+        let provisionsAllDevices = (dictionary["ProvisionsAllDevices"] as? Bool) == true
         guard (dictionary["Platform"] as? [String])?.contains("tvOS") == true,
-              profile.deviceIDs.contains(where: { $0.caseInsensitiveCompare(udid) == .orderedSame }),
+              provisionsAllDevices || profile.deviceIDs.contains(where: { $0.caseInsensitiveCompare(udid) == .orderedSame }),
               profile.expirationDate > Date() else {
-            throw OperationError.invalidParameters("A valid tvOS development profile containing the selected Apple TV's UDID is required. Apple may restrict tvOS provisioning for this account.")
+            throw OperationError.invalidParameters("A valid tvOS provisioning profile containing the selected Apple TV's UDID (or an enterprise all-devices profile) is required.")
         }
     }
     func stage(bundleID: String, url: URL, progress: @escaping @Sendable (TVUploadProgress) async throws -> Void = { _ in }) async throws {

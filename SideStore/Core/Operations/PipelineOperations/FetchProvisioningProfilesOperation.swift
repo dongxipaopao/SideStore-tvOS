@@ -35,6 +35,16 @@ class FetchProvisioningProfilesOperation: BasePipelineOperation<InstallAppOperat
         let appExtensions = targetAppBundle.appExtensions
 
         if let overrideProfile = self.context.overrideProvisioningProfile {
+            // Enterprise exact-ID profiles rename the app to the profile ID;
+            // wildcard profiles must actually cover the app's bundle ID.
+            if EnterpriseSigningManager.shared.isEnabled,
+               EnterpriseSigningManager.isWildcard(overrideProfile.bundleIdentifier),
+               !EnterpriseSigningManager.bundleIdentifier(effectiveBundleId, matches: overrideProfile) {
+                throw OperationError.invalidParameters(
+                    "Enterprise profile '\(overrideProfile.name)' covers '\(overrideProfile.bundleIdentifier)', " +
+                    "which does not match this app's bundle ID '\(effectiveBundleId)'."
+                )
+            }
             self.debugLog("[FetchProvisioningProfiles] Using override provisioning profile '\(overrideProfile.name)' (\(overrideProfile.uuid)) for \(effectiveBundleId)")
             var profiles = [effectiveBundleId: overrideProfile]
             if !self.context.useMainProfile, !appExtensions.isEmpty {

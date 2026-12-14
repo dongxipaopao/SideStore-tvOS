@@ -384,6 +384,16 @@ final class PipelineRunner: Sendable
         )
         context.isCellularRefreshGroup = group.isCellularRefreshGroup
         context.groupOperationsCount = operationsCount
+
+        // Enterprise signing mode: pin the imported profile + certificate for
+        // the whole pipeline and never append a personal team ID. Throws here
+        // with a clear message if the pair is missing/expired/unmatched.
+        if let enterprise = try EnterpriseSigningManager.shared.configuration() {
+            context.overrideProvisioningProfile = enterprise.profile
+            context.overrideSigningCertificate = enterprise.certificate
+            context.appendTeamID = false
+            debugLog("[PipelineRunner] Enterprise signing with profile '\(enterprise.profile.name)' team \(enterprise.team.identifier).")
+        }
         
         switch operation {
             case .install(_, let customID), .reinstall(_, let customID):

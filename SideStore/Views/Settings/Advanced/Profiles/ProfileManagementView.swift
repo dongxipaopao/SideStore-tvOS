@@ -33,6 +33,8 @@ struct ProfileManagementView: View {
     @State private var profileToEditOnPortal: ALTListedProvisioningProfile? = nil
     @State private var showAddOptions = false
     @State private var navigateToPortalProfiles = false
+    @State private var enterpriseEnabled = EnterpriseSigningManager.shared.isEnabled
+    @State private var enterpriseProfileUUID = EnterpriseSigningManager.shared.selectedProfileUUID
 
     private var allowedImportTypes: [UTType] {
         [UTType(filenameExtension: "mobileprovision")].compactMap { $0 }
@@ -95,6 +97,61 @@ struct ProfileManagementView: View {
                         }
                     }
                     .padding(.vertical, 4)
+                }
+
+                Section(
+                    header: Text("Enterprise Signing 企业证书签名"),
+                    footer: Text("Sign with an imported enterprise .p12 + .mobileprovision pair instead of a personal Apple ID. Import the .p12 (with password) in Certificate Management and the .mobileprovision here, then select the profile below. The TV's UDID must be in the profile (or it must be an all-devices enterprise profile). Wildcard profiles sign any bundle ID; exact profiles rename the app to the profile's bundle ID. Turn this off to go back to personal Apple ID signing.")
+                ) {
+                    Toggle("Use Enterprise Certificate", isOn: Binding(
+                        get: { enterpriseEnabled },
+                        set: { newValue in
+                            if newValue {
+                                // Enabling requires a selected ready profile.
+                                if let profile = viewModel.profiles.first(where: { $0.uuid == enterpriseProfileUUID }) {
+                                    selectEnterpriseProfile(profile)
+                                } else {
+                                    viewModel.showToast("Select a ready profile below first (needs matching .p12).")
+                                }
+                            } else {
+                                EnterpriseSigningManager.shared.disable()
+                                enterpriseEnabled = false
+                                viewModel.showToast("Enterprise signing off. Personal Apple ID signing restored.")
+                            }
+                        }
+                    ))
+
+                    if viewModel.profiles.isEmpty {
+                        Text("No profiles imported yet. Tap '+' to import the enterprise .mobileprovision.")
+                            .foregroundColor(.secondary)
+                            .font(.subheadline)
+                    } else {
+                        ForEach(viewModel.profiles, id: \.uuid) { profile in
+                            let ready = ProfileManager.shared.isProfileReadyToSign(profile)
+                            SwiftUI.Button {
+                                selectEnterpriseProfile(profile)
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(profile.name)
+                                            .foregroundColor(.primary)
+                                        Text("\(profile.teamName) (\(profile.teamIdentifier)) · \(profile.bundleIdentifier) · Expires \(formatDate(profile.expirationDate))")
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
+                                        Text(ready ? "Ready: matching .p12 found" : "Not ready: expired or no matching .p12")
+                                            .font(.caption2)
+                                            .foregroundColor(ready ? .green : .orange)
+                                    }
+                                    Spacer()
+                                    if enterpriseEnabled && enterpriseProfileUUID == profile.uuid {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundColor(.green)
+                                    }
+                                }
+                            }
+                            .disabled(!ready)
+                        }
+                    }
                 }
 
                 Section(
@@ -207,6 +264,8 @@ struct ProfileManagementView: View {
             }
         }
         .onAppear {
+            enterpriseEnabled = EnterpriseSigningManager.shared.isEnabled
+            enterpriseProfileUUID = EnterpriseSigningManager.shared.selectedProfileUUID
             viewModel.loadProfiles(isPullToRefresh: false)
         }
         .refreshable {
@@ -345,6 +404,18 @@ struct ProfileManagementView: View {
             }
             .hidden()
         )
+    }
+
+    private func selectEnterpriseProfile(_ profile: ALTProvisioningProfile) {
+        do {
+            try EnterpriseSigningManager.shared.select(profile: profile)
+            enterpriseEnabled = true
+            enterpriseProfileUUID = profile.uuid
+            viewModel.showToast("Enterprise signing on: '\(profile.name)'. No Apple ID login needed.")
+        } catch {
+            enterpriseEnabled = EnterpriseSigningManager.shared.isEnabled
+            viewModel.showToast(error.localizedDescription)
+        }
     }
 
     private func handleFileSelected(at url: URL) {

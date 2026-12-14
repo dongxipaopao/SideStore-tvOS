@@ -21,7 +21,17 @@ final class UpdateAppCertificateOperation: BasePipelineOperation<InstallAppOpera
             debugLog("[UpdateAppCertificateOperation] execute() took: \(String(format: "%.3fs", elapsed))")
         }
         try await super.executePreconditionCheck(parentProgress: parentProgress)
-        
+
+        // Enterprise mode wins over per-app profile assignments and any
+        // previously recorded personal-account certificate.
+        if let enterprise = try EnterpriseSigningManager.shared.configuration() {
+            self.context.overrideProvisioningProfile = enterprise.profile
+            self.context.overrideSigningCertificate = enterprise.certificate
+            self.context.appendTeamID = false
+            self.setProgress(100)
+            return
+        }
+
         let targetBundleID = self.context.installedApp?.bundleIdentifier ?? self.context.targetBundleIdentifier
         let profileToUse = self.context.overrideProvisioningProfile ?? ProfileManager.shared.getAssignedProfile(for: targetBundleID)
 

@@ -138,6 +138,12 @@ public final class AuthManager: @unchecked Sendable {
     }
 
     public func getAuthenticatedTeam() async throws -> ALTTeam {
+        // Enterprise signing mode: the team comes from the imported
+        // provisioning profile, no personal Apple ID login is involved.
+        if let enterpriseTeam = try EnterpriseSigningManager.shared.teamIfEnabled() {
+            return enterpriseTeam
+        }
+
         if let team = self.team {
             return team
         }

@@ -77,6 +77,10 @@ public final class ProfileManager: @unchecked Sendable {
     }
 
     public func deleteProfile(uuid: UUID) {
+        if EnterpriseSigningManager.shared.selectedProfileUUID == uuid {
+            EnterpriseSigningManager.shared.disable()
+            EnterpriseSigningManager.shared.selectedProfileUUID = nil
+        }
         let fileURL = profilesDirectory.appendingPathComponent("\(uuid.uuidString).mobileprovision")
         try? fileManager.removeItem(at: fileURL)
 

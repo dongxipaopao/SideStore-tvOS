@@ -20,7 +20,13 @@ final class SyncAppIDsOperation: BaseStandaloneOperation<StandaloneOperationCont
             debugLog("[SyncAppIDsOperation] execute() took: \(String(format: "%.3fs", elapsed))")
         }
         try await super.executePreconditionCheck(parentProgress: parentProgress)
-        
+
+        // Enterprise mode has no Developer Portal App IDs to sync.
+        if EnterpriseSigningManager.shared.isEnabled {
+            self.setProgress(100)
+            return
+        }
+
         let team = try await AuthManager.shared.getAuthenticatedTeam()
         
         self.setProgress(10)

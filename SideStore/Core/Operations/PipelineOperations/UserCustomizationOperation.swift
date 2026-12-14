@@ -98,7 +98,7 @@ final class UserCustomizationOperation: BasePipelineOperation<InstallAppOperatio
                 throw OperationError.cancelled
             }
 
-            context.appendTeamID = result.appendTeamID
+            context.appendTeamID = EnterpriseSigningManager.shared.isEnabled ? false : result.appendTeamID
 
             let mainModifiedPlist = result.modifiedPlists[initialBundleID] ?? [:]
             let customID = InfoPlistParser(dictionary: mainModifiedPlist).bundleIdentifier
@@ -130,8 +130,8 @@ final class UserCustomizationOperation: BasePipelineOperation<InstallAppOperatio
             guard let result = try await handler.resolveBundleIDOverride(initialBundleID: initialBundleID) else {
                 throw OperationError.cancelled
             }
-            
-            context.appendTeamID = result.appendTeamID
+
+            context.appendTeamID = EnterpriseSigningManager.shared.isEnabled ? false : result.appendTeamID
             if result.customID != context.bundleIdentifier {
                 context.customBundleIdentifier = result.customID
             } else {
@@ -217,7 +217,8 @@ final class UserCustomizationOperation: BasePipelineOperation<InstallAppOperatio
             }
         }
 
-        if UserDefaults.standard.customizeProvisioningProfile {
+        // Enterprise mode pins its profile; per-install profile picking is skipped.
+        if UserDefaults.standard.customizeProvisioningProfile && !EnterpriseSigningManager.shared.isEnabled {
             self.setProgress(95)
             let effectiveBundleID = context.customBundleIdentifier ?? context.targetBundleIdentifier
             let choice = try await handler.resolveProvisioningProfileCustomization(

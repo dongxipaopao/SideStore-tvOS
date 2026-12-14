@@ -97,7 +97,9 @@ final class PipelineExecutor: @unchecked Sendable {
                 // account before any signing step runs.
                 switch appOperation {
                 case .install, .update, .reinstall:
-                    if try await MultiAccountManager.shared.ensureBoundAccountForInstall(bundleIdentifier: downloadedAppBundle.bundleIdentifier) {
+                    // Enterprise mode never switches personal accounts.
+                    if !EnterpriseSigningManager.shared.isEnabled,
+                       try await MultiAccountManager.shared.ensureBoundAccountForInstall(bundleIdentifier: downloadedAppBundle.bundleIdentifier) {
                         context.overrideSigningCertificate = CertificateManager.shared.activeCertificate?.certificate
                     }
                 default:

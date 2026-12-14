@@ -107,7 +107,10 @@ final class ResignAppOperation: BasePipelineOperation<InstallAppOperationContext
         }
         var infoDictionary = parser.rawDictionary as [String: Any]
         
-        let newBundleID = appexBundleIds[identifier] ?? profile.bundleIdentifier
+        // Wildcard (enterprise) profiles keep the app's own bundle ID;
+        // exact profiles force the profile's bundle ID.
+        let newBundleID = appexBundleIds[identifier]
+            ?? EnterpriseSigningManager.resolvedBundleIdentifier(for: profile, target: identifier)
         infoDictionary[kCFBundleIdentifierKey as String] = newBundleID
 
         // Fix-up BGTaskScheduler identifiers so they stay under the new bundle ID.

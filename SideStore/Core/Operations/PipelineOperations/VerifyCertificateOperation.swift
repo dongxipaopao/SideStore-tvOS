@@ -30,7 +30,17 @@ final class VerifyCertificateOperation: BasePipelineOperation<InstallAppOperatio
         self.setProgress(10)
         
         let team = try await AuthManager.shared.getAuthenticatedTeam()
-        
+
+        // Enterprise mode has no Developer Portal session: verify the imported
+        // certificate locally (OCSP) instead of fetching portal certificates.
+        if let enterprise = try EnterpriseSigningManager.shared.configuration() {
+            let status = await ocspCheck(enterprise.certificate.x509)
+            self.context.targetCertStatus = status
+            try processValidationResult(status, description: "Enterprise signing certificate", appName: self.context.bundleIdentifier, team: team)
+            self.setProgress(100)
+            return
+        }
+
         let bundleID = self.context.targetBundleIdentifier
         let (appName, installedAppSerial, initialStatus) = await self.fetchInstalledAppInitialState(bundleID: bundleID)
         var finalStatus = initialStatus

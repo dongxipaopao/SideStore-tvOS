@@ -30,6 +30,13 @@ final class PreflightChecksOperation: BasePipelineOperation<StandaloneOperationC
         try await super.executePreconditionCheck(parentProgress: parentProgress)
         self.setProgress(10)
 
+        // Enterprise mode: bundle ID comes from the profile, not from a
+        // personal team suffix, so the SideStore mismatch check doesn't apply.
+        if EnterpriseSigningManager.shared.isEnabled {
+            self.setProgress(100)
+            return true
+        }
+
         let currentTeam = try await AuthManager.shared.getAuthenticatedTeam()
         let currentTeamID = currentTeam.identifier
 

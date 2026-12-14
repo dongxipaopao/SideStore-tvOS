@@ -20,10 +20,14 @@ final class PrepareAppExtensionBundleIDsOperation: BasePipelineOperation<Install
         
         if self.context.useMainProfile {
             if let appBundle = self.context.targetAppBundle, let profile = self.context.provisioningProfiles?[self.context.bundleIdentifier] {
+                // Wildcard enterprise profiles keep the app's own ID as the
+                // extension prefix instead of the literal pattern.
+                let mainBundleID = EnterpriseSigningManager.resolvedBundleIdentifier(
+                    for: profile, target: self.context.targetBundleIdentifier)
                 var appexBundleIds: [String: String] = [:]
                 for appex in appBundle.appExtensions {
                     appexBundleIds[appex.bundleIdentifier] = appex.bundleIdentifier
-                        .replacingOccurrences(of: appBundle.bundleIdentifier, with: profile.bundleIdentifier)
+                        .replacingOccurrences(of: appBundle.bundleIdentifier, with: mainBundleID)
                 }
                 self.context.appexBundleIds = appexBundleIds
             }
