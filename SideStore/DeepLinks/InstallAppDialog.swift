@@ -345,7 +345,7 @@ public enum InstallAppDialog {
     ) {
         let picker = UIAlertController(
             title: "选择签名账号",
-            message: "个人账号：App 绑到所选账号，刷新自动用该账号。企业/开发者证书：不占 App ID、不绑个人账号，不需要刷新，只看描述文件剩余天数。",
+            message: "个人账号：App 绑到所选账号，刷新自动用该账号。企业/开发者证书：不占 App ID、不绑个人账号，不需要刷新，只看描述文件剩余天数。注意：精确描述文件只能签它自己的 bundle ID，装其他应用会被改名成该 ID（与已装应用撞 ID 时会中止防覆盖）；多个游戏共存请用通配描述文件或个人账号。",
             preferredStyle: .actionSheet
         )
         if let popover = picker.popoverPresentationController {
@@ -403,7 +403,12 @@ public enum InstallAppDialog {
             })
         } else {
             for profile in readyProfiles {
-                var title = "企业/开发者证书 · \(profile.name)"
+                var title = "企业/开发者证书 · \(profile.name)（\(profile.bundleIdentifier)）"
+                if !EnterpriseSigningManager.isWildcard(profile.bundleIdentifier),
+                   let bundleIdentifier,
+                   bundleIdentifier.caseInsensitiveCompare(profile.bundleIdentifier) != .orderedSame {
+                    title += " · 精确ID，将改名"
+                }
                 if defaultEnterprise, profile.uuid == readyProfiles.first?.uuid {
                     title += "（默认）"
                 }
