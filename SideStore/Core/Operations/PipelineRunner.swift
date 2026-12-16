@@ -105,6 +105,21 @@ final class PipelineRunner: Sendable
                  group: RefreshGroup,
                  convertRefreshToDeveloperCertificate: Bool = false) async throws -> RefreshGroup
     {
+        // One-shot install-dialog signing choices belong to this
+        // group only: clear leftovers when an install/update/
+        // reinstall group ends, however it ends, so a stale choice
+        // cannot flip the signing mode of a later, different app.
+        let hasInstallOperation = operations.contains { operation in
+            switch operation {
+            case .install, .update, .reinstall: return true
+            default: return false
+            }
+        }
+        defer {
+            if hasInstallOperation {
+                EnterpriseSigningManager.shared.clearPendingInstallChoices()
+            }
+        }
         try Task.checkCancellation()
         guard group.tvLibraryIdentifier == TVLibrary.currentIdentifier else { throw CancellationError() }
         let admission = try TVOperationCoordinator.shared.enter(generation: group.tvGeneration) { group.cancel() }

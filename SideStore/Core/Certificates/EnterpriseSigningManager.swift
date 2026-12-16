@@ -87,6 +87,21 @@ public final class EnterpriseSigningManager: @unchecked Sendable {
         return pendingInstallChoices.removeValue(forKey: "")
     }
 
+    /// Drops any unconsumed one-shot install choices. A choice is
+    /// recorded in the install dialog for the install that follows
+    /// immediately; if that install fails before the signing
+    /// decision (e.g. preflight), the leftover choice — especially
+    /// the empty-key one recorded when the bundle ID was still a
+    /// placeholder — must not be consumed by a later install of a
+    /// different app and flip its signing mode.
+    public func clearPendingInstallChoices() {
+        lock.lock(); defer { lock.unlock() }
+        if !pendingInstallChoices.isEmpty {
+            debugLog("[EnterpriseSigning] Clearing \(pendingInstallChoices.count) unconsumed install choice(s).")
+            pendingInstallChoices.removeAll()
+        }
+    }
+
     // MARK: - Per-app enterprise binding
 
     public var enterpriseBundleIDs: Set<String> {
