@@ -16,6 +16,9 @@ public final class EnterpriseSigningManager: @unchecked Sendable {
 
     private let enabledKey = "enterpriseSigningEnabled"
     private let profileUUIDKey = "enterpriseSigningProfileUUID"
+    private let enterpriseBundleIDsKey = "enterpriseSigningBundleIDs"
+    private let lock = NSLock()
+    private var pipelineOverride = false
 
     private init() {}
 
@@ -25,12 +28,57 @@ public final class EnterpriseSigningManager: @unchecked Sendable {
         public let team: ALTTeam
     }
 
+    /// True when the user turned enterprise mode on, or while a pipeline for
+    /// an enterprise-installed app is running (refresh must stay enterprise
+    /// even if a later personal install turned the global toggle off).
     public var isEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: enabledKey) }
+        get {
+            lock.lock(); defer { lock.unlock() }
+            return pipelineOverride || UserDefaults.standard.bool(forKey: enabledKey)
+        }
         set {
             UserDefaults.standard.set(newValue, forKey: enabledKey)
             debugLog("[EnterpriseSigning] Mode \(newValue ? "enabled" : "disabled").")
         }
+    }
+
+    public func beginPipelineEnterprise() {
+        lock.lock(); pipelineOverride = true; lock.unlock()
+    }
+
+    public func endPipelineEnterprise() {
+        lock.lock(); pipelineOverride = false; lock.unlock()
+    }
+
+    // MARK: - Per-app enterprise binding
+
+    public var enterpriseBundleIDs: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: enterpriseBundleIDsKey) ?? []) }
+        set { UserDefaults.standard.set(Array(newValue), forKey: enterpriseBundleIDsKey) }
+    }
+
+    public func markEnterpriseInstalled(bundleIdentifier: String) {
+        guard !bundleIdentifier.isEmpty else { return }
+        var ids = enterpriseBundleIDs; ids.insert(bundleIdentifier); enterpriseBundleIDs = ids
+    }
+
+    public func unmarkEnterpriseInstalled(bundleIdentifier: String) {
+        var ids = enterpriseBundleIDs; ids.remove(bundleIdentifier); enterpriseBundleIDs = ids
+    }
+
+    public func shouldUseEnterprise(bundleIdentifiers: [String]) -> Bool {
+        if UserDefaults.standard.bool(forKey: enabledKey) { return true }
+        let marked = enterpriseBundleIDs
+        return bundleIdentifiers.contains { marked.contains($0) }
+    }
+
+    /// Imported profiles that can sign right now (unexpired + matching .p12
+    /// with private key), selected profile first.
+    public func readyProfiles() -> [ALTProvisioningProfile] {
+        let ready = ProfileManager.shared.getAllLocalProfiles()
+            .filter { ProfileManager.shared.isProfileReadyToSign($0) }
+        guard let selected = selectedProfileUUID else { return ready }
+        return ready.sorted { ($0.uuid == selected ? 0 : 1) < ($1.uuid == selected ? 0 : 1) }
     }
 
     public var selectedProfileUUID: UUID? {

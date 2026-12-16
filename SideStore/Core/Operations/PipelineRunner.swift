@@ -207,7 +207,10 @@ final class PipelineRunner: Sendable
                        let customID = customID, !customID.isEmpty {
                         bundleID = customID
                     }
-                    _ = try await MultiAccountManager.shared.ensureBoundAccountForInstall(bundleIdentifier: bundleID)
+                    // Enterprise installs never switch personal accounts.
+                    if !EnterpriseSigningManager.shared.shouldUseEnterprise(bundleIdentifiers: [bundleID, operation.bundleIdentifier]) {
+                        _ = try await MultiAccountManager.shared.ensureBoundAccountForInstall(bundleIdentifier: bundleID)
+                    }
                 default:
                     break
                 }
@@ -388,7 +391,26 @@ final class PipelineRunner: Sendable
         // Enterprise signing mode: pin the imported profile + certificate for
         // the whole pipeline and never append a personal team ID. Throws here
         // with a clear message if the pair is missing/expired/unmatched.
+        // Apps installed with the enterprise certificate stay enterprise on
+        // refresh/resign even if the global toggle was later turned off.
+        var enterpriseIDs = [operation.bundleIdentifier]
+        if let installed = operation.app as? InstalledApp {
+            enterpriseIDs += [installed.bundleIdentifier, installed.resignedBundleIdentifier, installed.customBundleIdentifier].compactMap { $0 }
+        }
+        let useEnterprise = EnterpriseSigningManager.shared.shouldUseEnterprise(bundleIdentifiers: enterpriseIDs)
+        if useEnterprise {
+            EnterpriseSigningManager.shared.beginPipelineEnterprise()
+        }
+        defer {
+            if useEnterprise { EnterpriseSigningManager.shared.endPipelineEnterprise() }
+        }
         if let enterprise = try EnterpriseSigningManager.shared.configuration() {
+            switch operation {
+            case .install, .update, .reinstall:
+                EnterpriseSigningManager.shared.markEnterpriseInstalled(bundleIdentifier: operation.bundleIdentifier)
+            default:
+                break
+            }
             context.overrideProvisioningProfile = enterprise.profile
             context.overrideSigningCertificate = enterprise.certificate
             context.appendTeamID = false

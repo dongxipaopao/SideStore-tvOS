@@ -228,7 +228,12 @@ public enum InstallAppDialog {
         }
 
         var fullMessage = message
-        if let bound = bound {
+        if EnterpriseSigningManager.shared.isEnabled, let profile = EnterpriseSigningManager.shared.selectedProfile {
+            fullMessage += "\n\n将使用企业/开发者证书签名：\(profile.name)（不占 App ID，不绑个人账号）"
+            if bound != nil {
+                fullMessage += "\n注意：该 App 原来绑的是个人账号，换企业证书覆盖可能失败或丢失数据。"
+            }
+        } else if let bound = bound {
             if let appleID = bound.appleID, bound.hasCredentials {
                 fullMessage += "\n\n已安装过，将使用原账号 \(appleID) 覆盖安装（保留数据）。"
             } else if let appleID = bound.appleID {
@@ -256,7 +261,7 @@ public enum InstallAppDialog {
                 // the pipeline enforces this again before signing.
                 Task { @MainActor in
                     do {
-                        if let bundleIdentifier = bundleIdentifier {
+                        if !EnterpriseSigningManager.shared.isEnabled, let bundleIdentifier = bundleIdentifier {
                             _ = try await MultiAccountManager.shared.ensureBoundAccountForInstall(bundleIdentifier: bundleIdentifier)
                         }
                         onConfirm()
@@ -267,8 +272,8 @@ public enum InstallAppDialog {
             })
         }
 
-        if accounts.count > 1 || (bound != nil && !boundUsable && !accounts.isEmpty) {
-            let pickerTitle = bound == nil ? "切换账号安装…" : "改用其他账号安装…"
+        do {
+            let pickerTitle = bound == nil ? "选择签名方式…" : "改用其他账号/证书安装…"
             alert.addAction(UIAlertAction(title: pickerTitle, style: .default) { _ in
                 if let bound = bound {
                     // Warn before letting another team overwrite this app.
@@ -321,7 +326,7 @@ public enum InstallAppDialog {
     ) {
         let picker = UIAlertController(
             title: "选择签名账号",
-            message: "安装的 App 会绑到所选账号，刷新时自动用该账号。",
+            message: "个人账号：App 绑到所选账号，刷新自动用该账号。企业/开发者证书：不占 App ID、不绑个人账号，刷新走证书。",
             preferredStyle: .actionSheet
         )
         if let popover = picker.popoverPresentationController {
@@ -344,6 +349,12 @@ public enum InstallAppDialog {
             picker.addAction(UIAlertAction(title: title, style: .default) { _ in
                 Task { @MainActor in
                     do {
+                        // Personal choice turns enterprise mode off so the
+                        // pipeline signs with this account.
+                        EnterpriseSigningManager.shared.disable()
+                        if let bundleIdentifier = bundleIdentifier ?? bound?.bundleIdentifier {
+                            EnterpriseSigningManager.shared.unmarkEnterpriseInstalled(bundleIdentifier: bundleIdentifier)
+                        }
                         try await MultiAccountManager.shared.switchToAccount(identifier: account.identifier)
                         // Explicit override for an already-installed app:
                         // stop the pipeline switching back to the bound account.
@@ -359,6 +370,34 @@ public enum InstallAppDialog {
                     }
                 }
             })
+        }
+        let readyProfiles = EnterpriseSigningManager.shared.readyProfiles()
+        if readyProfiles.isEmpty {
+            picker.addAction(UIAlertAction(title: "企业/开发者证书（未导入描述文件）", style: .default) { _ in
+                let prompt = UIAlertController(
+                    title: "先导入证书和描述文件",
+                    message: "设置 → Advanced → Certificate Management 导入 .p12 并输入密码，再到 Profile Management 导入 .mobileprovision，然后重新安装并选择企业/开发者证书。",
+                    preferredStyle: .alert
+                )
+                prompt.addAction(UIAlertAction(title: "好", style: .cancel) { _ in onCancel() })
+                presentingVC.present(prompt, animated: true)
+            })
+        } else {
+            for profile in readyProfiles {
+                var title = "企业/开发者证书 · \(profile.name)"
+                if EnterpriseSigningManager.shared.isEnabled,
+                   EnterpriseSigningManager.shared.selectedProfileUUID == profile.uuid {
+                    title += "（当前）"
+                }
+                picker.addAction(UIAlertAction(title: title, style: .default) { _ in
+                    do {
+                        try EnterpriseSigningManager.shared.select(profile: profile)
+                        onConfirm()
+                    } catch {
+                        self.presentSwitchError(error, from: presentingVC, onCancel: onCancel)
+                    }
+                })
+            }
         }
         picker.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel) { _ in
             onCancel()
