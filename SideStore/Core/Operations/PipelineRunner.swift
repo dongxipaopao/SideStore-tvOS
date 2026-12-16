@@ -386,6 +386,22 @@ final class PipelineRunner: Sendable
             additionalEntitlements: defaultEntitlements,
             activeSigningCertificate: CertificateManager.shared.activeCertificate?.certificate
         )
+        // Staging/resigning intermediates (unzipped bundle, resigned
+        // IPA) live in context.temporaryDirectory and can be several
+        // GB for games. CleanStagedAppOperation only runs on the
+        // success path, so remove the directory here on every exit:
+        // success, failure and cancellation alike.
+        defer {
+            let temporaryDirectory = context.temporaryDirectory
+            if FileManager.default.fileExists(atPath: temporaryDirectory.path) {
+                do {
+                    try FileManager.default.removeItem(at: temporaryDirectory)
+                    debugLog("[PipelineRunner] Removed pipeline temporary directory.")
+                } catch {
+                    debugLog("[PipelineRunner] Failed to remove pipeline temporary directory: \(error)")
+                }
+            }
+        }
         context.isCellularRefreshGroup = group.isCellularRefreshGroup
         context.groupOperationsCount = operationsCount
         if let anyApp = operation.app as? AnyApp {
@@ -481,6 +497,32 @@ final class PipelineRunner: Sendable
             } else {
                 EnterpriseSigningManager.shared.unmarkEnterpriseInstalled(bundleIdentifier: result.bundleIdentifier)
                 EnterpriseSigningManager.shared.unmarkEnterpriseInstalled(bundleIdentifier: result.resignedBundleIdentifier)
+            }
+        default:
+            break
+        }
+        // Successful install/update/reinstall from an imported file:
+        // the source IPA copy staged in a unique temporary directory
+        // (AppDelegate/FileImportHandler) is no longer needed; the
+        // payload cache holds the bundle. On failure it is kept so
+        // the user can retry without re-importing, and Clear Cache
+        // can reclaim it. Never touches payload/record files: only
+        // a file directly inside a unique subdirectory of tmp.
+        switch operation {
+        case .install, .update, .reinstall:
+            if !(operation.app is InstalledApp),
+               let sourceURL = operation.app.url, sourceURL.isFileURL {
+                let parent = sourceURL.deletingLastPathComponent()
+                let temporaryRoot = FileManager.default.temporaryDirectory.standardizedFileURL
+                if parent.deletingLastPathComponent().standardizedFileURL == temporaryRoot,
+                   FileManager.default.fileExists(atPath: parent.path) {
+                    do {
+                        try FileManager.default.removeItem(at: parent)
+                        debugLog("[PipelineRunner] Removed imported IPA temporary copy.")
+                    } catch {
+                        debugLog("[PipelineRunner] Failed to remove imported IPA temporary copy: \(error)")
+                    }
+                }
             }
         default:
             break

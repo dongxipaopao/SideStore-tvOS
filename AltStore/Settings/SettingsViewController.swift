@@ -806,20 +806,17 @@ private extension SettingsViewController
     
     func clearCache()
     {
-        let makeCacheTitle: (String) -> String = { sizeString in
-            String(format: NSLocalizedString("Are you sure you want to clear SideStore's cache?\n\nCache Size: %@", comment: ""), sizeString)
-        }
-        let alertController = UIAlertController(title: makeCacheTitle(NSLocalizedString("Calculating…", comment: "")),
-                                                message: NSLocalizedString("This will remove all temporary files as well as backups for uninstalled apps.", comment: ""),
+        let alertController = UIAlertController(title: "清理缓存？\n\n正在计算占用…",
+                                                message: nil,
                                                 preferredStyle: .actionSheet)
         alertController.addAction(UIAlertAction(title: UIAlertAction.cancel.title, style: UIAlertAction.cancel.style) { [weak self] _ in
             self?.tableView.indexPathForSelectedRow.map { self?.tableView.deselectRow(at: $0, animated: true) }
         })
-        alertController.addAction(UIAlertAction(title: NSLocalizedString("Clear Cache", comment: ""), style: .destructive) { [weak self] _ in
+        alertController.addAction(UIAlertAction(title: "清理缓存", style: .destructive) { [weak self] _ in
             AppManager.shared.clearAppCache { result in
                 DispatchQueue.main.async {
                     self?.tableView.indexPathForSelectedRow.map { self?.tableView.deselectRow(at: $0, animated: true) }
-                    
+
                     switch result
                     {
                     case .success: break
@@ -831,22 +828,44 @@ private extension SettingsViewController
                 }
             }
         })
-        
+
         if let popoverController = alertController.popoverPresentationController {
             popoverController.sourceView = self.view
             popoverController.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.midY, width: 0, height: 0)
         }
-        
+
         self.present(alertController, animated: true)
-        
-        // Update title once the actual cache size is computed in background
-        CacheManager.shared.formattedCacheSize { [weak alertController] sizeString in
+
+        // Per-category breakdown of exactly what clearing frees, so
+        // the number matches the storage the app actually holds.
+        CacheManager.shared.storageBreakdown { [weak alertController] breakdown in
             DispatchQueue.main.async {
-                alertController?.title = makeCacheTitle(sizeString)
+                guard let alertController else { return }
+                func line(_ name: String, _ bytes: Int64) -> String? {
+                    bytes > 0 ? "\(name)：\(CacheManager.format(bytes: bytes))" : nil
+                }
+                var lines = [
+                    line("应用整包缓存（开发者证书/无记录）", breakdown.appPayloads),
+                    line("重签导出 IPA", breakdown.resignedApps),
+                    line("未安装应用备份", breakdown.uninstalledBackups),
+                    line("临时文件", breakdown.temporaryFiles),
+                    line("日志", breakdown.logs),
+                    line("图片缓存", breakdown.imageCache),
+                ].compactMap { $0 }
+                if lines.isEmpty { lines = ["没有可清理的缓存。"] }
+                if breakdown.retainedPayloads > 0 {
+                    lines.append("保留不清理：个人账号应用整包缓存 \(CacheManager.format(bytes: breakdown.retainedPayloads))（刷新需要，删了要重新导入 IPA）")
+                }
+                if breakdown.retainedBackups > 0 {
+                    lines.append("保留不清理：已安装应用备份 \(CacheManager.format(bytes: breakdown.retainedBackups))")
+                }
+                lines.append("证书、描述文件、账号和已安装应用记录不会被删除；电视上已装的应用不受影响，开发者证书应用以后覆盖安装需重新导入 IPA。")
+                alertController.title = "清理缓存？\n\n可清理：\(CacheManager.format(bytes: breakdown.clearableTotal))"
+                alertController.message = lines.joined(separator: "\n")
             }
         }
     }
-    
+
     @IBAction func handleDebugModeGesture(_ gestureRecognizer: UISwipeGestureRecognizer)
     {
         self.debugGestureCounter += 1

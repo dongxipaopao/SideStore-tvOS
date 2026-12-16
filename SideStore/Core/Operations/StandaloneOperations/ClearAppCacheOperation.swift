@@ -38,14 +38,7 @@ struct BatchError: ALTLocalizedError {
 }
 
 class ClearAppCacheOperation: BaseStandaloneOperation<StandaloneOperationContext, Bool>, @unchecked Sendable {
-    private let coordinator = NSFileCoordinator()
-    private let coordinatorQueue = OperationQueue()
-    
-    override init(context: StandaloneOperationContext) throws {
-        self.coordinatorQueue.name = "AltStore - ClearAppCacheOperation Queue"
-        try super.init(context: context)
-    }
-    
+
     override func execute(parentProgress: Progress?) async throws -> Bool {
         let startTime = CFAbsoluteTimeGetCurrent()
         debugLog("[ClearAppCacheOperation] execute() started")
@@ -54,130 +47,56 @@ class ClearAppCacheOperation: BaseStandaloneOperation<StandaloneOperationContext
             debugLog("[ClearAppCacheOperation] execute() took: \(String(format: "%.3fs", elapsed))")
         }
         try await super.executePreconditionCheck(parentProgress: parentProgress)
-        self.setProgress(10)
-        self.clearNukeCache()
-        
-        self.setProgress(30)
+        self.setProgress(5)
+
+        // Delete exactly what the settings dialog accounted for:
+        // developer-certificate / unreferenced whole-app payloads,
+        // resigned IPA exports, uninstalled-app backups, temporary
+        // files and logs. Personal-account payloads (needed for
+        // refresh), installed-app backups, certificates, profiles,
+        // accounts and app records are retained. See CacheManager.
+        let (breakdown, items) = CacheManager.shared.clearableItems()
+        debugLog("[ClearAppCacheOperation] Clearing \(items.count) item(s), "
+            + "\(CacheManager.format(bytes: breakdown.clearableTotal)) total "
+            + "(payloads \(CacheManager.format(bytes: breakdown.appPayloads)), "
+            + "resigned \(CacheManager.format(bytes: breakdown.resignedApps)), "
+            + "backups \(CacheManager.format(bytes: breakdown.uninstalledBackups)), "
+            + "temporary \(CacheManager.format(bytes: breakdown.temporaryFiles)), "
+            + "logs \(CacheManager.format(bytes: breakdown.logs)), "
+            + "images \(CacheManager.format(bytes: breakdown.imageCache))); "
+            + "retaining personal payloads \(CacheManager.format(bytes: breakdown.retainedPayloads)) "
+            + "and installed backups \(CacheManager.format(bytes: breakdown.retainedBackups)).")
+
         var allErrors = [Error]()
-        
-        do { try await self.clearTemporaryDirectory() }
-        catch { allErrors.append(error) }
-        
-        self.setProgress(60)
-        do { try await self.removeUninstalledAppBackupDirectories() }
-        catch { allErrors.append(error) }
-        
-        self.setProgress(90)
+        for (index, item) in items.enumerated() {
+            if !items.isEmpty {
+                self.setProgress(5 + Int64(Double(index + 1) / Double(items.count) * 85))
+            }
+            do {
+                self.verboseLog("[ClearAppCacheOperation] Removing: \(item.path)")
+                try FileManager.default.removeItem(at: item)
+            } catch {
+                // Already gone (e.g. system purged tmp) is not a failure.
+                if FileManager.default.fileExists(atPath: item.path) {
+                    self.debugLog("[ClearAppCacheOperation] Failed to remove \(item.path). \(error.localizedDescription)")
+                    allErrors.append(error)
+                }
+            }
+        }
+
+        self.setProgress(95)
+        self.clearNukeCache()
+
         if !allErrors.isEmpty {
             throw OperationError.cacheClearError(errors: allErrors.map { $0.localizedDescription })
         }
         self.setProgress(100)
         return true
     }
-    
+
     private func clearNukeCache() {
         guard let dataCache = ImagePipeline.shared.configuration.dataCache as? DataCache else { return }
         dataCache.removeAll()
-    }
-    
-    private func clearTemporaryDirectory() async throws {
-        let intent = NSFileAccessIntent.writingIntent(with: FileManager.default.temporaryDirectory, options: [.forDeleting])
-        try await self.coordinator.coordinate(with: [intent], queue: self.coordinatorQueue)
-        try self.clearTempDirItems(at: intent.url, coordinatorError: nil)
-    }
-    
-    private func clearTempDirItems(at url: URL, coordinatorError: Error?) throws {
-        if let coordinatorError { throw coordinatorError }
-        
-        let fileURLs = try FileManager.default.contentsOfDirectory(at: url,
-                                                                   includingPropertiesForKeys: [],
-                                                                   options: [.skipsSubdirectoryDescendants, .skipsHiddenFiles])
-        var errors = [Error]()
-        let count = fileURLs.count
-        let startProgress = self.progress.completedUnitCount
-        let endProgress: Int64 = 60
-        let range = endProgress - startProgress
-        guard count > 0 else {
-            self.setProgress(endProgress)
-            return
-        }
-        
-        for (index, fileURL) in fileURLs.enumerated() {
-            if range > 0 {
-                let percent = startProgress + Int64(Double(index + 1) / Double(count) * Double(range))
-                self.setProgress(percent)
-            }
-            do {
-                self.verboseLog("[ClearAppCacheOperation] Removing item from temporary directory: \(fileURL.lastPathComponent)")
-                try FileManager.default.removeItem(at: fileURL)
-            } catch {
-                self.debugLog("[ClearAppCacheOperation] Failed to remove \(fileURL.lastPathComponent) from temporary directory. \(error.localizedDescription)")
-                errors.append(error)
-            }
-        }
-        
-        if !errors.isEmpty {
-            throw OperationError.cacheClearError(errors: errors.map { $0.localizedDescription })
-        }
-    }
-    
-    private func removeUninstalledAppBackupDirectories() async throws {
-        guard let backupsDirectory = FileManager.default.appBackupsDirectory else {
-            throw OperationError.missingAppGroup(name: Bundle.baseAltStoreAppGroupID)
-        }
-        
-        let installedAppBundleIDs = await DatabaseManager.shared.persistentContainer.performBackgroundTask { context in
-            Set(InstalledApp.all(in: context).map { $0.bundleIdentifier })
-        }
-        
-        let intent = NSFileAccessIntent.writingIntent(with: backupsDirectory, options: [.forDeleting])
-        try await self.coordinator.coordinate(with: [intent], queue: self.coordinatorQueue)
-        try self.removeBackupDirItems(at: intent.url, installedBundleIDs: installedAppBundleIDs, coordinatorError: nil)
-    }
-    
-    private func removeBackupDirItems(at url: URL, installedBundleIDs: Set<String>, coordinatorError: Error?) throws {
-        if let coordinatorError { throw coordinatorError }
-        
-        guard let resourceValues = try? url.resourceValues(forKeys: [.isDirectoryKey]), resourceValues.isDirectory == true else {
-            self.setProgress(90)
-            return
-        }
-        
-        let fileURLs = try FileManager.default.contentsOfDirectory(at: url,
-                                                                   includingPropertiesForKeys: [.isDirectoryKey, .nameKey],
-                                                                   options: [.skipsSubdirectoryDescendants, .skipsHiddenFiles])
-        var errors = [Error]()
-        let count = fileURLs.count
-        let startProgress = self.progress.completedUnitCount
-        let endProgress: Int64 = 90
-        let range = endProgress - startProgress
-        guard count > 0 else {
-            self.setProgress(endProgress)
-            return
-        }
-        
-        for (index, backupDirectory) in fileURLs.enumerated() {
-            if range > 0 {
-                let percent = startProgress + Int64(Double(index + 1) / Double(count) * Double(range))
-                self.setProgress(percent)
-            }
-            do {
-                let resourceValues = try backupDirectory.resourceValues(forKeys: [.isDirectoryKey, .nameKey])
-                guard let isDir = resourceValues.isDirectory, let bundleID = resourceValues.name else { continue }
-                
-                if isDir && !installedBundleIDs.contains(bundleID) && !AppManager.shared.isActivelyManagingApp(withBundleID: bundleID) {
-                    self.verboseLog("[ClearAppCacheOperation] Removing backup directory for uninstalled app: \(bundleID)")
-                    try FileManager.default.removeItem(at: backupDirectory)
-                }
-            } catch {
-                self.debugLog("[ClearAppCacheOperation] Failed to remove app backup directory. \(error.localizedDescription)")
-                errors.append(error)
-            }
-        }
-        
-        if !errors.isEmpty {
-            throw OperationError.cacheClearError(errors: errors.map { $0.localizedDescription })
-        }
     }
 }
 
