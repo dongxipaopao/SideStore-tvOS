@@ -388,6 +388,9 @@ final class PipelineRunner: Sendable
         )
         context.isCellularRefreshGroup = group.isCellularRefreshGroup
         context.groupOperationsCount = operationsCount
+        if let anyApp = operation.app as? AnyApp {
+            context.bundleIdentifierIsPlaceholder = anyApp.bundleIdentifierIsPlaceholder
+        }
 
         // Signing decision is per app, never the global toggle alone
         // (0.7.20 bug: toggle on made Refresh All re-sign every

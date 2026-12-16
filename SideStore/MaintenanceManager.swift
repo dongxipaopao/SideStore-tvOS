@@ -52,6 +52,11 @@ public final class MaintenanceManager {
     }
 
     public func performMaintenanceIfNeeded() async {
+        // Runs every launch, not just once: duplicate records can be
+        // left behind by a past bundle-ID mix-up and by the recovery
+        // reinstall that follows it.
+        await healDuplicateResignedRecords()
+
         let current = completedCounter
         guard current < Self.currentMaintenanceCounter else { return }
 
@@ -203,5 +208,54 @@ private extension MaintenanceManager {
 
     func migratePairingFiles() async {
         // Old iPhone lockdown records are not Apple TV developer credentials.
+    }
+
+    /// Self-heal for duplicate records sharing one resigned bundle ID
+    /// (the My Apps symptom of a past bundle-ID mix-up: two entries,
+    /// one of them renamed). Data-safety rules:
+    /// - Only the duplicate CoreData record is deleted. The TV app is
+    ///   never uninstalled and no container/cache directory is touched,
+    ///   so saves under that bundle ID survive.
+    /// - The keeper is the record whose original/custom ID actually
+    ///   corresponds to the resigned ID; if several/no records
+    ///   correspond, the most recently refreshed one with a cached
+    ///   payload is kept.
+    func healDuplicateResignedRecords() async {
+        let context = DatabaseManager.shared.viewContext
+        await context.perform {
+            guard let allApps = try? InstalledApp.allLibraries(in: context) else { return }
+            let groups = Dictionary(grouping: allApps) {
+                "\($0.libraryIdentifier ?? "")|\($0.resignedBundleIdentifier.lowercased())"
+            }
+            var didDelete = false
+            for (_, records) in groups where records.count > 1 {
+                func corresponds(_ record: InstalledApp) -> Bool {
+                    let resigned = record.resignedBundleIdentifier.lowercased()
+                    let bases = [record.bundleIdentifier, record.customBundleIdentifier].compactMap { $0?.lowercased() }
+                    return bases.contains { resigned == $0 || resigned.hasPrefix($0 + ".") }
+                }
+                let corresponding = records.filter(corresponds)
+                let pool = corresponding.isEmpty ? records : corresponding
+                let keeper = pool.sorted {
+                    let lhsScore = ($0.appBundleFingerprint != nil ? 1 : 0)
+                    let rhsScore = ($1.appBundleFingerprint != nil ? 1 : 0)
+                    if lhsScore != rhsScore { return lhsScore > rhsScore }
+                    return $0.refreshedDate > $1.refreshedDate
+                }.first
+                for record in records where record.objectID != keeper?.objectID {
+                    debugLog("[MaintenanceManager] Removing duplicate record '\(record.name)' (\(record.bundleIdentifier), resigned '\(record.resignedBundleIdentifier)'); keeping '\(keeper?.name ?? "?")' (\(keeper?.bundleIdentifier ?? "?")). Record only: TV app and container untouched.")
+                    context.delete(record)
+                    didDelete = true
+                }
+            }
+            if didDelete {
+                do {
+                    try context.save()
+                } catch {
+                    debugLog("[MaintenanceManager] Failed to save duplicate-record cleanup: \(error)")
+                    context.rollback()
+                }
+            }
+        }
     }
 }

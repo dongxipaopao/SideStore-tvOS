@@ -35,14 +35,24 @@ class FetchProvisioningProfilesOperation: BasePipelineOperation<InstallAppOperat
         let appExtensions = targetAppBundle.appExtensions
 
         if let overrideProfile = self.context.overrideProvisioningProfile {
-            // Enterprise exact-ID profiles rename the app to the profile ID;
-            // wildcard profiles must actually cover the app's bundle ID.
-            if EnterpriseSigningManager.shared.isEnabled,
-               EnterpriseSigningManager.isWildcard(overrideProfile.bundleIdentifier),
+            // Wildcard profiles must actually cover the app's bundle ID.
+            if EnterpriseSigningManager.isWildcard(overrideProfile.bundleIdentifier),
                !EnterpriseSigningManager.bundleIdentifier(effectiveBundleId, matches: overrideProfile) {
                 throw OperationError.invalidParameters(
-                    "Enterprise profile '\(overrideProfile.name)' covers '\(overrideProfile.bundleIdentifier)', " +
-                    "which does not match this app's bundle ID '\(effectiveBundleId)'."
+                    "描述文件 '\(overrideProfile.name)' 覆盖 '\(overrideProfile.bundleIdentifier)'，" +
+                    "不包含本应用的 bundle ID '\(effectiveBundleId)'，已中止安装。请改选能覆盖本应用的描述文件/证书。"
+                )
+            }
+            // Exact-ID profiles rename the app to the profile ID. That
+            // is only legitimate as an explicit rename of *this* app;
+            // if the profile ID belongs to a different installed app,
+            // installing would overwrite that app on the TV, so abort.
+            if !EnterpriseSigningManager.isWildcard(overrideProfile.bundleIdentifier),
+               !InstallAppOperationContext.bundleIDsEqual(overrideProfile.bundleIdentifier, effectiveBundleId) {
+                self.debugLog("[FetchProvisioningProfiles] Exact profile '\(overrideProfile.name)' will rename '\(effectiveBundleId)' to '\(overrideProfile.bundleIdentifier)'.")
+                try self.context.validateFinalBundleIdentifier(
+                    overrideProfile.bundleIdentifier,
+                    reason: "exact 描述文件 '\(overrideProfile.name)' 改名"
                 )
             }
             self.debugLog("[FetchProvisioningProfiles] Using override provisioning profile '\(overrideProfile.name)' (\(overrideProfile.uuid)) for \(effectiveBundleId)")
@@ -122,6 +132,14 @@ class FetchProvisioningProfilesOperation: BasePipelineOperation<InstallAppOperat
             )
             guard let installedApp = InstalledApp.first(satisfying: predicate, in: context) else {
                 self.verboseLog("[FetchProvisioningProfiles] No existing InstalledApp found for target: \(target)")
+                return nil
+            }
+            // Only reuse a resigned ID from a record of this same app.
+            // A record that merely shares the custom/resigned ID but
+            // has a different original ID is a different app; reusing
+            // its resigned ID would sign this package over it.
+            guard self.context.recordCorrespondsToThisApp(installedApp) else {
+                self.debugLog("[FetchProvisioningProfiles] Ignoring preferred bundle ID from different app '\(installedApp.name)' (\(installedApp.bundleIdentifier)) for target '\(target)'.")
                 return nil
             }
             

@@ -449,7 +449,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
                 return AnyApp(name: appName, bundleIdentifier: bundleID, url: url, storeApp: nil)
             }
             let name = url.deletingPathExtension().lastPathComponent
-            return AnyApp(name: name, bundleIdentifier: name, url: url, storeApp: nil)
+            return AnyApp(name: name, bundleIdentifier: name, url: url, storeApp: nil, bundleIdentifierIsPlaceholder: true)
         }
     }
 

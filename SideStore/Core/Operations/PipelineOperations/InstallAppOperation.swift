@@ -219,16 +219,51 @@ final class InstallAppOperation: BasePipelineOperation<InstallAppOperationContex
         }
         
         let target = self.context.targetBundleIdentifier
+        // Match by original ID as well as custom/resigned ID: an
+        // overwrite that changes signing (personal <-> developer
+        // certificate) changes the resigned ID, and matching only
+        // custom/resigned created a second record for the same app.
         let predicate = NSPredicate(
-            format: "(%K == %@) OR (%K == %@)",
+            format: "(%K ==[c] %@) OR (%K ==[c] %@) OR (%K ==[c] %@)",
+            #keyPath(InstalledApp.bundleIdentifier), self.context.bundleIdentifier,
             #keyPath(InstalledApp.customBundleIdentifier), target,
             #keyPath(InstalledApp.resignedBundleIdentifier), resignedAppBundle.bundleIdentifier
         )
+        let candidates = InstalledApp.all(satisfying: predicate, in: backgroundContext)
+        let corresponding = candidates.filter { self.context.recordCorrespondsToThisApp($0) }
+        let foreignOwners = candidates.filter { !self.context.recordCorrespondsToThisApp($0) }
+
+        // A record of a *different* app owning the resigned/custom ID
+        // must never be renamed/updated into this app. (If a record
+        // of this app also exists, the foreign one is a leftover
+        // duplicate from a past mix-up: proceed with this app's own
+        // record so recovery reinstalls work, and let maintenance
+        // remove the duplicate record.)
+        if corresponding.isEmpty, let foreign = foreignOwners.first {
+            throw OperationError.invalidApp(reason:
+                "已中止安装，防止覆盖错应用：重签后 bundle ID '\(resignedAppBundle.bundleIdentifier)' 已属于已安装的 '\(foreign.name)'（\(foreign.bundleIdentifier)），" +
+                "与本次应用 '\(self.context.bundleIdentifier)' 不是同一个应用。请改选覆盖本应用 ID 的描述文件/证书，或先卸载 '\(foreign.name)' 再安装。")
+        }
+        for foreign in foreignOwners {
+            self.debugLog("[InstallAppOperation] Ignoring duplicate record '\(foreign.name)' (\(foreign.bundleIdentifier), resigned '\(foreign.resignedBundleIdentifier)') while installing '\(self.context.bundleIdentifier)'; maintenance will remove the duplicate record only.")
+        }
+
+        func matchRank(_ record: InstalledApp) -> Int {
+            var rank = 0
+            if let installedApp = self.context.installedApp, record.objectID == installedApp.objectID { rank += 8 }
+            if InstallAppOperationContext.bundleIDsEqual(record.resignedBundleIdentifier, resignedAppBundle.bundleIdentifier) { rank += 4 }
+            if InstallAppOperationContext.bundleIDsEqual(record.customBundleIdentifier, target) { rank += 2 }
+            if InstallAppOperationContext.bundleIDsEqual(record.bundleIdentifier, self.context.bundleIdentifier) { rank += 1 }
+            return rank
+        }
+        let existingApp = corresponding.sorted {
+            let lhsRank = matchRank($0), rhsRank = matchRank($1)
+            if lhsRank != rhsRank { return lhsRank > rhsRank }
+            return $0.installedDate < $1.installedDate
+        }.first
+
         let customCertSerial = self.context.overrideSigningCertificate?.serialNumber
-        let installedApp = try InstalledApp.first(
-                                satisfying: predicate,
-                                in: backgroundContext
-                            ) ?? InstalledApp(
+        let installedApp = try existingApp ?? InstalledApp(
                                 resignedAppBundle: resignedAppBundle,
                                 originalBundleIdentifier: self.context.bundleIdentifier,
                                 certificateSerialNumber: customCertSerial,

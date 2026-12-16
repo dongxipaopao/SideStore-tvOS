@@ -36,17 +36,30 @@ final class ResignAppOperation: BasePipelineOperation<InstallAppOperationContext
         try await AppleTVManager.shared.validate(appBundle)
         for profile in profiles.values { try await AppleTVManager.shared.validateProfile(profile) }
         debugLog("[ResignAppOperation] Resigning app \(self.context.bundleIdentifier)...")
-        
+
+        // The bundle about to be rewritten must belong to this app:
+        // its original ID, the explicit target/custom ID, the record's
+        // resigned ID, or a personal-account team-suffixed variant.
+        // Anything else means a wrong/cached package, and rewriting it
+        // to the target ID would install it over a different app.
+        try self.validateSourceBundleIdentity(appBundle)
+
         self.setProgress(5)
-        
+
         let effectiveBundleId = self.context.targetBundleIdentifier
         let appBundleURL = try await self.prepareAppBundle(for: appBundle, profiles: profiles, appexBundleIds: context.appexBundleIds ?? [:])
-        
+
         self.setProgress(40)
-        
+
         let resignedAppURL = try await self.resignAppBundle(at: appBundleURL, team: team, certificate: certificate, profiles: Array(profiles.values))
         guard let resignedAppBundle = ALTApplication(fileURL: resignedAppURL) else {
             throw OperationError.invalidApp(reason: "Could not load resigned app bundle at '\(resignedAppURL.lastPathComponent)'")
+        }
+        // Final identity must be exactly the ID prepare() validated.
+        let expectedFinalID = self.expectedFinalBundleIdentifier(profiles: profiles)
+        guard InstallAppOperationContext.bundleIDsEqual(resignedAppBundle.bundleIdentifier, expectedFinalID) else {
+            throw OperationError.invalidApp(reason:
+                "已中止安装，防止覆盖错应用：重签后 bundle ID 是 '\(resignedAppBundle.bundleIdentifier)'，与预期 '\(expectedFinalID)' 不一致。")
         }
         
         self.debugLog("[ResignAppOperation] Resigned app \(self.context.bundleIdentifier) to \(resignedAppBundle.bundleIdentifier).")
@@ -84,7 +97,7 @@ final class ResignAppOperation: BasePipelineOperation<InstallAppOperationContext
         let additionalValues: [String: Any] = [:]
 
         // Prepare app
-        try self.prepare(appBundle, bundleID: bundleIdentifier, additionalInfoDictionaryValues: additionalValues, profiles: profiles, appexBundleIds: appexBundleIds)
+        try self.prepare(appBundle, bundleID: bundleIdentifier, additionalInfoDictionaryValues: additionalValues, profiles: profiles, appexBundleIds: appexBundleIds, isMainApp: true)
         try self.removeMissingAppExtensionReferences(from: appBundle)
         
         for appExtension in appBundle.appExtensions {
@@ -95,7 +108,39 @@ final class ResignAppOperation: BasePipelineOperation<InstallAppOperationContext
         return appBundleURL
     }
     
-    private func prepare(_ appBundle: ALTApplication, bundleID identifier: String?, additionalInfoDictionaryValues: [String: Any] = [:], profiles: [String: ALTProvisioningProfile], appexBundleIds: [String: String]) throws {
+    private func validateSourceBundleIdentity(_ appBundle: ALTApplication) throws {
+        let sourceID = appBundle.bundleIdentifier
+        var allowedIDs = [context.bundleIdentifier, context.targetBundleIdentifier]
+        if let custom = context.customBundleIdentifier { allowedIDs.append(custom) }
+        if let installedApp = context.installedApp {
+            // Accessing managed-object fields off its context is
+            // already done elsewhere in this pipeline for IDs; keep
+            // to plain string fields.
+            allowedIDs.append(installedApp.bundleIdentifier)
+            allowedIDs.append(installedApp.resignedBundleIdentifier)
+            if let custom = installedApp.customBundleIdentifier { allowedIDs.append(custom) }
+        }
+        let isAllowed = allowedIDs.contains { InstallAppOperationContext.bundleIDsEqual(sourceID, $0) }
+            || allowedIDs.contains { sourceID.lowercased().hasPrefix($0.lowercased() + ".") }
+            || InstallAppOperationContext.isKnownBundleIDAlias(sourceID, context.bundleIdentifier)
+            || context.bundleIdentifier == StoreApp.dolphinAppID
+            || (sourceID.isAltStoreAppID && context.bundleIdentifier.isAltStoreAppID)
+        guard isAllowed else {
+            throw OperationError.invalidApp(reason:
+                "已中止安装，防止覆盖错应用：待重签的包 bundle ID 是 '\(sourceID)'，与本次应用 '\(context.bundleIdentifier)'（目标 '\(context.targetBundleIdentifier)'）不对应。" +
+                "可能是缓存串包，请重新选择正确的 IPA 安装。")
+        }
+    }
+
+    private func expectedFinalBundleIdentifier(profiles: [String: ALTProvisioningProfile]) -> String {
+        let target = context.targetBundleIdentifier
+        if let mapped = context.appexBundleIds?[target] { return mapped }
+        let profile = context.useMainProfile ? profiles.values.first : profiles[target]
+        guard let profile else { return target }
+        return EnterpriseSigningManager.resolvedBundleIdentifier(for: profile, target: target)
+    }
+
+    private func prepare(_ appBundle: ALTApplication, bundleID identifier: String?, additionalInfoDictionaryValues: [String: Any] = [:], profiles: [String: ALTProvisioningProfile], appexBundleIds: [String: String], isMainApp: Bool = false) throws {
         guard let identifier else {
             throw OperationError.invalidParameters("Bundle is missing bundle identifier.")
         }
@@ -111,6 +156,41 @@ final class ResignAppOperation: BasePipelineOperation<InstallAppOperationContext
         // exact profiles force the profile's bundle ID.
         let newBundleID = appexBundleIds[identifier]
             ?? EnterpriseSigningManager.resolvedBundleIdentifier(for: profile, target: identifier)
+
+        if isMainApp {
+            // The main app may only be renamed for an explicit reason:
+            // it already is the target/custom ID, a personal-account
+            // team suffix, an exact override profile, or the record's
+            // existing resigned ID. Anything else is a silent rename
+            // onto some other app's ID and must abort before signing.
+            let target = context.targetBundleIdentifier
+            let isExactProfileRename = !EnterpriseSigningManager.isWildcard(profile.bundleIdentifier)
+                && InstallAppOperationContext.bundleIDsEqual(newBundleID, profile.bundleIdentifier)
+                && context.overrideProvisioningProfile?.uuid == profile.uuid
+            let isAllowedFinalID = InstallAppOperationContext.bundleIDsEqual(newBundleID, target)
+                || InstallAppOperationContext.bundleIDsEqual(newBundleID, context.bundleIdentifier)
+                || InstallAppOperationContext.bundleIDsEqual(newBundleID, "\(target).\(profile.teamIdentifier)")
+                || InstallAppOperationContext.bundleIDsEqual(newBundleID, context.installedApp?.resignedBundleIdentifier)
+                || isExactProfileRename
+                || (newBundleID.isAltStoreAppID && context.bundleIdentifier.isAltStoreAppID)
+            guard isAllowedFinalID else {
+                throw OperationError.invalidApp(reason:
+                    "已中止安装，防止覆盖错应用：应用 '\(context.bundleIdentifier)' 将被改名为 bundle ID '\(newBundleID)'，但没有明确的改名理由（目标 '\(target)'）。" +
+                    "请改选覆盖本应用 ID 的描述文件/证书后重试。")
+            }
+            if isExactProfileRename,
+               !InstallAppOperationContext.bundleIDsEqual(newBundleID, target) {
+                debugLog("[ResignAppOperation] Exact profile '\(profile.name)' explicitly renames '\(target)' to '\(newBundleID)'.")
+            }
+            if context.customBundleIdentifier != nil,
+               !InstallAppOperationContext.bundleIDsEqual(target, context.bundleIdentifier) {
+                debugLog("[ResignAppOperation] Custom bundle ID clone: '\(context.bundleIdentifier)' -> '\(target)' (final '\(newBundleID)').")
+            }
+            // Even an explicit rename must not land on another
+            // installed app's ID.
+            try context.validateFinalBundleIdentifier(newBundleID, reason: "重签目标 ID")
+        }
+
         infoDictionary[kCFBundleIdentifierKey as String] = newBundleID
 
         // Fix-up BGTaskScheduler identifiers so they stay under the new bundle ID.

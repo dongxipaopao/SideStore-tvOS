@@ -40,7 +40,20 @@ final class CacheAppOperation: BasePipelineOperation<InstallAppOperationContext,
         }
 
         let targetFileURL = InstalledApp.payloadURL(forSignature: signature)
-        if !FileManager.default.fileExists(atPath: targetFileURL.path) {
+        // Never reuse a cached payload whose bundle ID differs from
+        // the source bundle (fingerprint collision / stale cache):
+        // replace it with the verified source instead.
+        let sourceBundleID = AppBundleFingerprint.bundleIdentifier(of: bundleURL)
+        let cachedBundleID = FileManager.default.fileExists(atPath: targetFileURL.path)
+            ? AppBundleFingerprint.bundleIdentifier(of: targetFileURL)
+            : nil
+        let cacheMatches = cachedBundleID != nil
+            && sourceBundleID != nil
+            && cachedBundleID!.caseInsensitiveCompare(sourceBundleID!) == .orderedSame
+        if !cacheMatches {
+            if cachedBundleID != nil {
+                SideStore.debugLog("[CacheAppOperation] Cached payload for signature \(signature) has bundle ID '\(cachedBundleID!)' != source '\(sourceBundleID ?? "?")'; replacing cache, not reusing it.")
+            }
             let parentDir = targetFileURL.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true, attributes: nil)
             SideStore.debugLog("[CacheAppOperation] Caching app bundle for signature \(signature) to \(targetFileURL.path)")

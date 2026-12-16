@@ -78,7 +78,21 @@ public extension InstalledAppProtocol {
         if let signature = self.appBundleFingerprint {
             let payloadURL = InstalledApp.payloadURL(forSignature: signature)
             if FileManager.default.fileExists(atPath: payloadURL.path) {
-                return payloadURL
+                // Only use the cached payload if it really is this
+                // app. A fingerprint collision / stale cache pointing
+                // at another app's bundle must not be resigned or
+                // installed over this app.
+                if let cachedID = AppBundleFingerprint.bundleIdentifier(of: payloadURL) {
+                    let knownIDs = [self.bundleIdentifier, self.resignedBundleIdentifier, self.customBundleIdentifier].compactMap { $0 }
+                    let matches = knownIDs.contains { cachedID.caseInsensitiveCompare($0) == .orderedSame }
+                        || knownIDs.contains { cachedID.lowercased().hasPrefix($0.lowercased() + ".") }
+                    if matches {
+                        return payloadURL
+                    }
+                    debugLog("[InstalledApp] Cached payload for '\(self.name)' has bundle ID '\(cachedID)', expected one of \(knownIDs); ignoring cache.")
+                } else {
+                    return payloadURL
+                }
             }
         }
         return self.directoryURL.appendingPathComponent("App.app")

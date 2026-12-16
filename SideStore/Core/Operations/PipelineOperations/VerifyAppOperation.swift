@@ -46,24 +46,24 @@ final class VerifyAppOperation: BasePipelineOperation<InstallAppOperationContext
         }
         
         try await AppleTVManager.shared.validate(appBundle)
+
+        // Bundle ID identity is a safety guardrail, not an optional
+        // verification: a mismatch means resigning would install this
+        // package over a different app. It runs even when the user
+        // disabled app/bundle-ID verification in settings.
+        if !InstallAppOperationContext.bundleIDsEqual(appBundle.bundleIdentifier, self.context.bundleIdentifier),
+           !InstallAppOperationContext.isKnownBundleIDAlias(appBundle.bundleIdentifier, self.context.bundleIdentifier),
+           self.context.bundleIdentifier != StoreApp.dolphinAppID {
+            throw VerificationError.mismatchedBundleIdentifiers(sourceBundleID: self.context.bundleIdentifier, appBundle: appBundle)
+        }
+
         guard !UserDefaults.standard.appVerificationDisabled else {
-            debugLog("[VerifyAppOperation] App verification was disabled for \(appBundle.bundleIdentifier), skipping all verification.")
+            debugLog("[VerifyAppOperation] App verification was disabled for \(appBundle.bundleIdentifier), skipping remaining verification.")
             self.setProgress(100)
             return true
         }
-        
-        self.setProgress(10)
 
-        // 1. Bundle ID Verification
-        if UserDefaults.standard.isBundleIDVerificationEnabled {
-            if !["ny.litritt.ignited", "com.litritt.ignited"].contains(where: { $0 == appBundle.bundleIdentifier }) {
-                guard appBundle.bundleIdentifier == self.context.bundleIdentifier else {
-                    throw VerificationError.mismatchedBundleIdentifiers(sourceBundleID: self.context.bundleIdentifier, appBundle: appBundle)
-                }
-            }
-        } else {
-            debugLog("[VerifyAppOperation] Bundle ID verification disabled, skipping check.")
-        }
+        self.setProgress(10)
         
         // Version and platform were checked against the remote TV above.
 

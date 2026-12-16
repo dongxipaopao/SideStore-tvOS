@@ -265,7 +265,13 @@ final class SharedPipelineContext: @unchecked Sendable
 
 class InstallAppOperationContext: PipelineOperationContext
 {
-    let bundleIdentifier: String
+    /// Original bundle ID of the package being installed. Only ever
+    /// corrected once, from the downloaded bundle itself, when it
+    /// started out as a file-name placeholder (see
+    /// `bundleIdentifierIsPlaceholder`); it must never be taken from
+    /// another installed app's record or profile.
+    var bundleIdentifier: String
+    var bundleIdentifierIsPlaceholder: Bool = false
     var customBundleIdentifier: String?
     var customInfoPlistByBundleID: [String: [String: any Sendable]] = [:]
     var customEntitlementsByBundleID: [String: [String: any Sendable]] = [:]
@@ -355,5 +361,57 @@ class InstallAppOperationContext: PipelineOperationContext
             error: nil,
             dbBackgroundContext: dbBackgroundContext
         )
+    }
+}
+
+// MARK: - Bundle identity guardrails
+//
+// The TV installs by the bundle ID inside the resigned IPA, so any
+// step that silently rewrites app A's ID to app B's ID overwrites B
+// (binary replaced, B's record renamed, container data kept under
+// B's ID). These checks make every rename explicit and abort when
+// the final ID belongs to a different installed app.
+extension InstallAppOperationContext {
+    static func bundleIDsEqual(_ lhs: String?, _ rhs: String?) -> Bool {
+        guard let lhs, let rhs, !lhs.isEmpty, !rhs.isEmpty else { return false }
+        return lhs.caseInsensitiveCompare(rhs) == .orderedSame
+    }
+
+    /// Known upstream ID aliases where the source ID and the bundle
+    /// ID legitimately differ.
+    static func isKnownBundleIDAlias(_ lhs: String, _ rhs: String) -> Bool {
+        let pair: Set<String> = [lhs.lowercased(), rhs.lowercased()]
+        return pair == ["ny.litritt.ignited", "com.litritt.ignited"]
+    }
+
+    /// Whether an existing record is this same app (same original ID,
+    /// or the very record this operation was started for), as opposed
+    /// to a different app that merely shares a resigned/custom ID.
+    func recordCorrespondsToThisApp(_ record: InstalledApp) -> Bool {
+        if Self.bundleIDsEqual(record.bundleIdentifier, bundleIdentifier) { return true }
+        if let installedApp, record.objectID == installedApp.objectID { return true }
+        return false
+    }
+
+    /// Abort if `finalBundleIdentifier` (the ID the resigned IPA will
+    /// carry on the TV) already belongs to a different installed app.
+    /// Legitimate renames of this app (custom clone ID, exact-profile
+    /// rename, personal team suffix) pass because no *other* record
+    /// owns the final ID; a rename onto another app's ID does not.
+    func validateFinalBundleIdentifier(_ finalBundleIdentifier: String, reason: String) throws {
+        let records: [InstalledApp] = dbBackgroundContext.performAndWait {
+            (try? dbBackgroundContext.fetch(InstalledApp.fetchRequest())) ?? []
+        }
+        for record in records where !recordCorrespondsToThisApp(record) {
+            let ownsFinalID = Self.bundleIDsEqual(record.resignedBundleIdentifier, finalBundleIdentifier)
+                || Self.bundleIDsEqual(record.customBundleIdentifier, finalBundleIdentifier)
+                || Self.bundleIDsEqual(record.bundleIdentifier, finalBundleIdentifier)
+            if ownsFinalID {
+                throw OperationError.invalidApp(reason:
+                    "已中止安装，防止覆盖错应用：本次应用 '\(bundleIdentifier)' 重签后将使用 bundle ID '\(finalBundleIdentifier)'（\(reason)），" +
+                    "但该 ID 已属于已安装的 '\(record.name)'（\(record.bundleIdentifier)）。" +
+                    "请改选覆盖本应用 ID 的通配描述文件/正确证书，或先卸载 '\(record.name)' 再安装。")
+            }
+        }
     }
 }

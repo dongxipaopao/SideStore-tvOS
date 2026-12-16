@@ -136,11 +136,33 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
         }
         
         let appBundle = try await downloadIPA(from: sourceURL)
-        
-        if self.context.bundleIdentifier == StoreApp.dolphinAppID, self.context.bundleIdentifier != appBundle.bundleIdentifier {
+
+        // Identity guardrail, unconditional (not gated by the
+        // verification settings): the extracted bundle must be the
+        // app this pipeline was started for. Resigning rewrites the
+        // bundle to the context/target ID, so a mismatch here would
+        // silently install this package over a different app.
+        if self.context.bundleIdentifierIsPlaceholder {
+            // Remote-URL / unreadable-metadata install: the context ID
+            // is only the file name. Adopt the package's real ID.
+            debugLog("[DownloadAppOperation] Adopting real bundle ID '\(appBundle.bundleIdentifier)' for placeholder '\(self.context.bundleIdentifier)'.")
+            self.context.bundleIdentifier = appBundle.bundleIdentifier
+            self.context.bundleIdentifierIsPlaceholder = false
+        } else if self.context.bundleIdentifier == StoreApp.dolphinAppID, self.context.bundleIdentifier != appBundle.bundleIdentifier {
             // Manually update the app's bundle identifier to match the one specified in the source.
             // This allows people who previously installed the app to still update and refresh normally.
+            debugLog("[DownloadAppOperation] Dolphin alias: rewriting '\(appBundle.bundleIdentifier)' to source ID '\(StoreApp.dolphinAppID)'.")
             try? appBundle.updateInfoPlist(with: [kCFBundleIdentifierKey as String: StoreApp.dolphinAppID])
+        } else if InstallAppOperationContext.bundleIDsEqual(appBundle.bundleIdentifier, self.context.bundleIdentifier) {
+            // Expected path, including custom-clone and store-update
+            // installs (the clone/update rename happens later, from
+            // this verified original ID).
+        } else if InstallAppOperationContext.isKnownBundleIDAlias(appBundle.bundleIdentifier, self.context.bundleIdentifier) {
+            debugLog("[DownloadAppOperation] Known bundle ID alias: package '\(appBundle.bundleIdentifier)' for source '\(self.context.bundleIdentifier)'.")
+        } else {
+            throw OperationError.invalidApp(reason:
+                "已中止安装，防止覆盖错应用：安装包的 bundle ID 是 '\(appBundle.bundleIdentifier)'，与本次安装目标 '\(self.context.bundleIdentifier)' 不一致。" +
+                "请确认选对了 IPA 文件后重试。")
         }
         
         let dependencies = try await self.downloadDependencies(for: appBundle)

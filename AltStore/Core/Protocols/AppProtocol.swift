@@ -24,13 +24,20 @@ public struct AnyApp: AppProtocol
     public var bundleIdentifier: String
     public var url: URL?
     public var storeApp: StoreApp?
-    
-    public init(name: String, bundleIdentifier: String, url: URL?, storeApp: StoreApp?)
+    /// True when `bundleIdentifier` is only the file name (remote URL or
+    /// unreadable metadata), not an ID read from the package. The real
+    /// ID must be adopted from the downloaded bundle, never the reverse:
+    /// rewriting a real bundle to a placeholder ID can overwrite a
+    /// different installed app on the TV.
+    public var bundleIdentifierIsPlaceholder: Bool = false
+
+    public init(name: String, bundleIdentifier: String, url: URL?, storeApp: StoreApp?, bundleIdentifierIsPlaceholder: Bool = false)
     {
         self.name = name
         self.bundleIdentifier = bundleIdentifier
         self.url = url
         self.storeApp = storeApp
+        self.bundleIdentifierIsPlaceholder = bundleIdentifierIsPlaceholder
     }
     
     public init(from app: AppProtocol, name: String? = nil, bundleId: String? = nil, url: URL? = nil, storeApp: StoreApp? = nil) {
