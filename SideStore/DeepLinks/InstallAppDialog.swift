@@ -227,12 +227,23 @@ public enum InstallAppDialog {
             MultiAccountManager.shared.boundInstallAccount(forBundleIdentifier: $0)
         }
 
+        // Default signing choice:
+        // - enterprise-installed app -> enterprise certificate again
+        // - personal-installed app -> its original account (never auto-switch)
+        // - brand-new app -> enterprise/developer certificate when ready
+        let readyProfiles = EnterpriseSigningManager.shared.readyProfiles()
+        let wasEnterprise = bundleIdentifier.map {
+            EnterpriseSigningManager.shared.enterpriseBundleIDs.contains($0)
+            || (bound.map { EnterpriseSigningManager.shared.enterpriseBundleIDs.contains($0.bundleIdentifier) } ?? false)
+        } ?? false
+        let defaultEnterprise = wasEnterprise || (bound == nil && !readyProfiles.isEmpty)
+        let defaultProfile = readyProfiles.first
+
         var fullMessage = message
-        if EnterpriseSigningManager.shared.isEnabled, let profile = EnterpriseSigningManager.shared.selectedProfile {
-            fullMessage += "\n\n将使用企业/开发者证书签名：\(profile.name)（不占 App ID，不绑个人账号）"
-            if bound != nil {
-                fullMessage += "\n注意：该 App 原来绑的是个人账号，换企业证书覆盖可能失败或丢失数据。"
-            }
+        if defaultEnterprise, let profile = defaultProfile {
+            fullMessage += "\n\n默认使用企业/开发者证书签名：\(profile.name)（不占 App ID，不绑个人账号）。点「选证书」可改选。"
+        } else if defaultEnterprise {
+            fullMessage += "\n\n该 App 原来用企业/开发者证书安装，但现在没有可用的描述文件+证书。先在设置里导入，或点「选证书」改选个人账号。"
         } else if let bound = bound {
             if let appleID = bound.appleID, bound.hasCredentials {
                 fullMessage += "\n\n已安装过，将使用原账号 \(appleID) 覆盖安装（保留数据）。"
@@ -241,6 +252,7 @@ public enum InstallAppDialog {
             } else {
                 fullMessage += "\n\n已安装过，但原账号已被删除。请先在设置 → Apple ID 账号管理里重新添加原账号，或卸载该 App 后再用其他账号安装（卸载会丢失数据）。"
             }
+            fullMessage += "\n点「选证书」可改选其他证书。"
         } else if let activeAccount = activeAccount {
             fullMessage += "\n\n将使用账号：\(activeAccount.appleID)"
             if let remaining = activeAccount.remainingAppIDs {
@@ -255,14 +267,17 @@ public enum InstallAppDialog {
         )
 
         let boundUsable = bound != nil && bound!.accountIdentifier != nil && bound!.hasCredentials
-        if bound == nil || boundUsable {
-            alert.addAction(UIAlertAction(title: NSLocalizedString("Install", comment: ""), style: .default) { _ in
-                // Switch to the bound account first (no-op if already active);
-                // the pipeline enforces this again before signing.
+        if defaultEnterprise ? defaultProfile != nil : (bound == nil || boundUsable) {
+            alert.addAction(UIAlertAction(title: "安装", style: .default) { _ in
                 Task { @MainActor in
                     do {
-                        if !EnterpriseSigningManager.shared.isEnabled, let bundleIdentifier = bundleIdentifier {
-                            _ = try await MultiAccountManager.shared.ensureBoundAccountForInstall(bundleIdentifier: bundleIdentifier)
+                        if defaultEnterprise, let profile = defaultProfile {
+                            try EnterpriseSigningManager.shared.select(profile: profile)
+                        } else {
+                            EnterpriseSigningManager.shared.disable()
+                            if let bundleIdentifier = bundleIdentifier {
+                                _ = try await MultiAccountManager.shared.ensureBoundAccountForInstall(bundleIdentifier: bundleIdentifier)
+                            }
                         }
                         onConfirm()
                     } catch {
@@ -273,19 +288,20 @@ public enum InstallAppDialog {
         }
 
         do {
-            let pickerTitle = bound == nil ? "选择签名方式…" : "改用其他账号/证书安装…"
+            let pickerTitle = "选证书"
             alert.addAction(UIAlertAction(title: pickerTitle, style: .default) { _ in
                 if let bound = bound {
                     // Warn before letting another team overwrite this app.
                     let warning = UIAlertController(
-                        title: "改用其他账号覆盖？",
-                        message: "「\(bound.appName)」原来绑定的账号与所选账号不是同一个 team，覆盖安装可能失败或丢失数据。建议先卸载该 App 再换账号安装。仍要改选吗？",
+                        title: "改选其他证书覆盖？",
+                        message: "「\(bound.appName)」原来用的证书与改选的可能不是同一个 team，覆盖安装可能失败或丢失数据。仍要改选吗？",
                         preferredStyle: .alert
                     )
                     warning.addAction(UIAlertAction(title: "仍要改选", style: .destructive) { _ in
                         self.presentAccountPicker(
                             accounts: accounts,
                             bound: bound,
+                            defaultEnterprise: defaultEnterprise,
                             bundleIdentifier: bundleIdentifier,
                             from: presentingVC,
                             onConfirm: onConfirm,
@@ -300,6 +316,7 @@ public enum InstallAppDialog {
                     self.presentAccountPicker(
                         accounts: accounts,
                         bound: nil,
+                        defaultEnterprise: defaultEnterprise,
                         bundleIdentifier: bundleIdentifier,
                         from: presentingVC,
                         onConfirm: onConfirm,
@@ -309,7 +326,7 @@ public enum InstallAppDialog {
             })
         }
 
-        alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel) { _ in
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
             onCancel()
         })
 
@@ -319,6 +336,7 @@ public enum InstallAppDialog {
     private static func presentAccountPicker(
         accounts: [MultiAccountInfo],
         bound: BoundInstallAccountInfo?,
+        defaultEnterprise: Bool,
         bundleIdentifier: String?,
         from presentingVC: UIViewController,
         onConfirm: @escaping () -> Void,
@@ -342,6 +360,7 @@ public enum InstallAppDialog {
             if account.isActive { title += "（当前）" }
             if let bound = bound, bound.accountIdentifier == account.identifier {
                 title += "（原账号）"
+                if !defaultEnterprise { title += "（默认）" }
             }
             if let remaining = account.remainingAppIDs {
                 title += " · 剩余 App ID \(remaining)"
@@ -385,9 +404,8 @@ public enum InstallAppDialog {
         } else {
             for profile in readyProfiles {
                 var title = "企业/开发者证书 · \(profile.name)"
-                if EnterpriseSigningManager.shared.isEnabled,
-                   EnterpriseSigningManager.shared.selectedProfileUUID == profile.uuid {
-                    title += "（当前）"
+                if defaultEnterprise, profile.uuid == readyProfiles.first?.uuid {
+                    title += "（默认）"
                 }
                 picker.addAction(UIAlertAction(title: title, style: .default) { _ in
                     do {
