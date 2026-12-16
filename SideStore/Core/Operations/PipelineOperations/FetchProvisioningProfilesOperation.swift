@@ -35,25 +35,17 @@ class FetchProvisioningProfilesOperation: BasePipelineOperation<InstallAppOperat
         let appExtensions = targetAppBundle.appExtensions
 
         if let overrideProfile = self.context.overrideProvisioningProfile {
-            // Wildcard profiles must actually cover the app's bundle ID.
-            if EnterpriseSigningManager.isWildcard(overrideProfile.bundleIdentifier),
-               !EnterpriseSigningManager.bundleIdentifier(effectiveBundleId, matches: overrideProfile) {
-                throw OperationError.invalidParameters(
-                    "描述文件 '\(overrideProfile.name)' 覆盖 '\(overrideProfile.bundleIdentifier)'，" +
-                    "不包含本应用的 bundle ID '\(effectiveBundleId)'，已中止安装。请改选能覆盖本应用的描述文件/证书。"
-                )
-            }
-            // Exact-ID profiles rename the app to the profile ID. That
-            // is only legitimate as an explicit rename of *this* app;
-            // if the profile ID belongs to a different installed app,
-            // installing would overwrite that app on the TV, so abort.
-            if !EnterpriseSigningManager.isWildcard(overrideProfile.bundleIdentifier),
-               !InstallAppOperationContext.bundleIDsEqual(overrideProfile.bundleIdentifier, effectiveBundleId) {
-                self.debugLog("[FetchProvisioningProfiles] Exact profile '\(overrideProfile.name)' will rename '\(effectiveBundleId)' to '\(overrideProfile.bundleIdentifier)'.")
-                try self.context.validateFinalBundleIdentifier(
-                    overrideProfile.bundleIdentifier,
-                    reason: "exact 描述文件 '\(overrideProfile.name)' 改名"
-                )
+            // Keep the app's own bundle ID with any override profile
+            // (exact or wildcard): never rename onto the profile's
+            // ID, which would overwrite whichever app owns that ID
+            // on the TV. The kept ID must still not belong to a
+            // different installed app.
+            try self.context.validateFinalBundleIdentifier(
+                effectiveBundleId,
+                reason: "保留原 ID 使用描述文件 '\(overrideProfile.name)'（\(overrideProfile.bundleIdentifier)）签名"
+            )
+            if !EnterpriseSigningManager.bundleIdentifier(effectiveBundleId, matches: overrideProfile) {
+                self.debugLog("[FetchProvisioningProfiles] Profile '\(overrideProfile.name)' (\(overrideProfile.bundleIdentifier)) does not cover '\(effectiveBundleId)'; signing with kept bundle ID, tvOS decides acceptance.")
             }
             self.debugLog("[FetchProvisioningProfiles] Using override provisioning profile '\(overrideProfile.name)' (\(overrideProfile.uuid)) for \(effectiveBundleId)")
             var profiles = [effectiveBundleId: overrideProfile]

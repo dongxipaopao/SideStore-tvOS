@@ -298,7 +298,13 @@ class InstallAppOperationContext: PipelineOperationContext
 
     let sharedContext: SharedPipelineContext
 
-    var targetBundleIdentifier: String { customBundleIdentifier ?? bundleIdentifier }
+    /// Existing TV container ID to preserve when re-signing an
+    /// already-installed app with the developer certificate
+    /// (refresh conversion / overwrite), so its data stays put
+    /// while the signing identity changes.
+    var preservedBundleIdentifier: String?
+
+    var targetBundleIdentifier: String { customBundleIdentifier ?? preservedBundleIdentifier ?? bundleIdentifier }
 
     lazy var temporaryDirectory: URL = {
         let temporaryDirectory = FileManager.default.uniqueTemporaryURL()
@@ -410,8 +416,7 @@ extension InstallAppOperationContext {
                 throw OperationError.invalidApp(reason:
                     "已中止安装，防止覆盖错应用：本次应用 '\(bundleIdentifier)' 重签后将使用 bundle ID '\(finalBundleIdentifier)'（\(reason)），" +
                     "但该 ID 已属于已安装的 '\(record.name)'（\(record.bundleIdentifier)）。" +
-                    "精确描述文件只能授权它自己的这一个 bundle ID，保留本应用原 ID 签名会被 tvOS 以 application-identifier 不匹配拒绝，" +
-                    "所以单张精确描述文件装不了多个不同游戏。请改用个人账号签名，或导入通配描述文件（或为本应用单独的精确描述文件），或先卸载 '\(record.name)' 再安装。")
+                    "请改选其他证书/描述文件，或先卸载 '\(record.name)' 再安装。")
             }
         }
     }

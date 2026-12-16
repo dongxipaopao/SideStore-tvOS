@@ -469,6 +469,26 @@ final class PipelineRunner: Sendable
             context.useMainProfile = app.useMainProfile
             context.customBundleIdentifier = app.customBundleIdentifier
             context.targetAppBundle = ALTApplication(fileURL: app.fileURL)
+            if useEnterprise, context.customBundleIdentifier == nil {
+                // Keep the ID the app already has on the TV so
+                // conversion/overwrite preserves its container.
+                context.preservedBundleIdentifier = app.resignedBundleIdentifier
+            }
+        } else if useEnterprise, context.customBundleIdentifier == nil {
+            // Overwrite install from a file: preserve the existing
+            // record's TV container ID for the same original app.
+            let originalID = context.bundleIdentifier
+            let existingResignedID: String? = await group.dbContext.perform {
+                let records = (try? InstalledApp.allLibraries(in: group.dbContext)) ?? []
+                return records.first {
+                    $0.libraryIdentifier == TVLibrary.currentIdentifier
+                        && InstallAppOperationContext.bundleIDsEqual($0.bundleIdentifier, originalID)
+                }?.resignedBundleIdentifier
+            }
+            if let existingResignedID {
+                context.preservedBundleIdentifier = existingResignedID
+                debugLog("[PipelineRunner] Preserving existing container ID '\(existingResignedID)' for overwrite of '\(originalID)'.")
+            }
         }
         
         context.beginInstallationHandler = { (installedApp) in
@@ -566,8 +586,8 @@ final class PipelineRunner: Sendable
     ///   stays personal; a brand-new app defaults to the developer
     ///   certificate when a ready profile covers it.
     /// - refresh: manual refresh (convertRefresh) converts personal
-    ///   apps when a ready profile covers the bundle ID without
-    ///   renaming it; background refresh keeps original signing.
+    ///   apps with any ready developer profile, keeping the
+    ///   app's existing TV bundle ID; background refresh keeps original signing.
     /// - everything else (resign, activate, ...): original signing.
     private func enterpriseDecision(for operation: AppOperation,
                                     convertRefresh: Bool,

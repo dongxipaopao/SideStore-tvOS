@@ -128,15 +128,14 @@ public final class EnterpriseSigningManager: @unchecked Sendable {
         return bundleIdentifiers.contains { marked.contains($0) }
     }
 
-    /// A ready profile that can sign this bundle ID without renaming
-    /// it (wildcard covering it, or exact match). Renaming would
-    /// orphan the installed app's data, so exact profiles for a
-    /// different bundle ID never qualify for conversion.
+    /// Profile used to convert/sign with the developer certificate
+    /// while keeping the app's own bundle ID. An exact profile only
+    /// authorizes its own ID on paper; whether tvOS accepts the
+    /// kept-ID signature is decided by the TV at install time, and
+    /// a rejection surfaces as an install error instead of silently
+    /// renaming the app onto another app's ID/container.
     public func conversionProfile(forBundleIdentifier bundleIdentifier: String) -> ALTProvisioningProfile? {
-        readyProfiles().first { profile in
-            Self.bundleIdentifier(bundleIdentifier, matches: profile)
-                && Self.resolvedBundleIdentifier(for: profile, target: bundleIdentifier) == bundleIdentifier
-        }
+        readyProfiles().first
     }
 
     public func canConvertToDeveloperCertificate(bundleIdentifier: String) -> Bool {
@@ -281,10 +280,14 @@ public final class EnterpriseSigningManager: @unchecked Sendable {
         return bundleIdentifier.caseInsensitiveCompare(pattern) == .orderedSame
     }
 
-    /// Bundle ID the app must carry after signing: wildcard profiles keep the
-    /// app's own ID, exact profiles force the profile's ID.
+    /// Bundle ID the app carries after signing: always the app's
+    /// own target ID, for wildcard and exact profiles alike.
+    /// Renaming to an exact profile's ID made every game signed
+    /// with the single exact profile overwrite the same TV
+    /// container; keeping the ID lets apps coexist if tvOS
+    /// accepts the signature, and fail loudly if it does not.
     public static func resolvedBundleIdentifier(for profile: ALTProvisioningProfile, target: String) -> String {
-        isWildcard(profile.bundleIdentifier) ? target : profile.bundleIdentifier
+        target
     }
 }
 
