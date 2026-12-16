@@ -102,7 +102,8 @@ final class PipelineRunner: Sendable
     @discardableResult
     func perform(_ operations: [AppOperation],
                  handler: PipelineExecutionHandler,
-                 group: RefreshGroup) async throws -> RefreshGroup
+                 group: RefreshGroup,
+                 convertRefreshToDeveloperCertificate: Bool = false) async throws -> RefreshGroup
     {
         try Task.checkCancellation()
         guard group.tvLibraryIdentifier == TVLibrary.currentIdentifier else { throw CancellationError() }
@@ -208,7 +209,7 @@ final class PipelineRunner: Sendable
                         bundleID = customID
                     }
                     // Enterprise installs never switch personal accounts.
-                    if !EnterpriseSigningManager.shared.shouldUseEnterprise(bundleIdentifiers: [bundleID, operation.bundleIdentifier]) {
+                    if !(await self.enterpriseDecision(for: operation, convertRefresh: false)) {
                         _ = try await MultiAccountManager.shared.ensureBoundAccountForInstall(bundleIdentifier: bundleID)
                     }
                 default:
@@ -262,7 +263,7 @@ final class PipelineRunner: Sendable
         // The POC routes tunnel reads cooperatively; serialize remote mutations.
         for operation in operations {
             try Task.checkCancellation()
-            try await self.performOperation(for: operation, handler: handler, group: group, operationsCount: operationsCount)
+            try await self.performOperation(for: operation, handler: handler, group: group, operationsCount: operationsCount, convertRefreshToDeveloperCertificate: convertRefreshToDeveloperCertificate)
         }
 
         // Run standalone batch profile injection if cellular refresh group with at least 2 operations
@@ -288,7 +289,7 @@ final class PipelineRunner: Sendable
         return group
     }
     
-    func performOperation(for operation: AppOperation, handler: PipelineExecutionHandler, group: RefreshGroup, operationsCount: Int = 1) async throws {
+    func performOperation(for operation: AppOperation, handler: PipelineExecutionHandler, group: RefreshGroup, operationsCount: Int = 1, convertRefreshToDeveloperCertificate: Bool = false) async throws {
         debugLog("[AppManager] performOperation: Starting execution for app: \(operation.bundleIdentifier)")
         defer {
             // request update view context's in-mem coredata caches (coz we worked so far on bg context)
@@ -303,7 +304,7 @@ final class PipelineRunner: Sendable
             }
         }
         do {
-            let result = try await self.performPipeline(for: operation, handler: handler, group: group, operationsCount: operationsCount)
+            let result = try await self.performPipeline(for: operation, handler: handler, group: group, operationsCount: operationsCount, convertRefreshToDeveloperCertificate: convertRefreshToDeveloperCertificate)
             if operationsCount <= 1 {
                 progress.set(nil, for: operation)
                 debugLog("[AppManager] performOperation: completed successfully. progress was reset for installedApp: \(result.bundleIdentifier)")
@@ -373,7 +374,7 @@ final class PipelineRunner: Sendable
         }
     }
     
-    private func performPipeline(for operation: AppOperation, handler: PipelineExecutionHandler, group: RefreshGroup, operationsCount: Int = 1) async throws -> InstalledApp
+    private func performPipeline(for operation: AppOperation, handler: PipelineExecutionHandler, group: RefreshGroup, operationsCount: Int = 1, convertRefreshToDeveloperCertificate: Bool = false) async throws -> InstalledApp
     {
         let pipelineSteps = PipelineStepDefinition.steps(for: operation)
         let context = InstallAppOperationContext(
@@ -388,29 +389,22 @@ final class PipelineRunner: Sendable
         context.isCellularRefreshGroup = group.isCellularRefreshGroup
         context.groupOperationsCount = operationsCount
 
-        // Enterprise signing mode: pin the imported profile + certificate for
-        // the whole pipeline and never append a personal team ID. Throws here
-        // with a clear message if the pair is missing/expired/unmatched.
-        // Apps installed with the enterprise certificate stay enterprise on
-        // refresh/resign even if the global toggle was later turned off.
-        var enterpriseIDs = [operation.bundleIdentifier]
-        if let installed = operation.app as? InstalledApp {
-            enterpriseIDs += [installed.bundleIdentifier, installed.resignedBundleIdentifier, installed.customBundleIdentifier].compactMap { $0 }
-        }
-        let useEnterprise = EnterpriseSigningManager.shared.shouldUseEnterprise(bundleIdentifiers: enterpriseIDs)
-        if useEnterprise {
-            EnterpriseSigningManager.shared.beginPipelineEnterprise()
-        }
-        defer {
-            if useEnterprise { EnterpriseSigningManager.shared.endPipelineEnterprise() }
-        }
-        if let enterprise = try EnterpriseSigningManager.shared.configuration() {
-            switch operation {
-            case .install, .update, .reinstall:
-                EnterpriseSigningManager.shared.markEnterpriseInstalled(bundleIdentifier: operation.bundleIdentifier)
-            default:
-                break
-            }
+        // Signing decision is per app, never the global toggle alone
+        // (0.7.20 bug: toggle on made Refresh All re-sign every
+        // personal app with the developer certificate, unmarked).
+        // Manual refresh now converts to the developer certificate on
+        // purpose when a ready profile covers the bundle ID without
+        // renaming it; background refresh keeps the original signing.
+        let useEnterprise = await enterpriseDecision(for: operation,
+                                                     convertRefresh: convertRefreshToDeveloperCertificate,
+                                                     consumeInstallChoice: true)
+        let pipelineProfile = useEnterprise
+            ? (EnterpriseSigningManager.shared.conversionProfile(forBundleIdentifier: targetBundleIdentifier(for: operation))
+               ?? EnterpriseSigningManager.shared.selectedProfile)
+            : nil
+        EnterpriseSigningManager.shared.beginPipeline(enterprise: useEnterprise, profileUUID: pipelineProfile?.uuid)
+        defer { EnterpriseSigningManager.shared.endPipeline() }
+        if useEnterprise, let enterprise = try EnterpriseSigningManager.shared.configuration() {
             context.overrideProvisioningProfile = enterprise.profile
             context.overrideSigningCertificate = enterprise.certificate
             context.appendTeamID = false
@@ -464,7 +458,7 @@ final class PipelineRunner: Sendable
         
         let permissionsMode = UserDefaults.standard.permissionCheckingDisabled ? .none : permissionReviewMode
         let operationProgress = progress.progress(for: operation)
-        return try await PipelineExecutor.shared.executePipeline(
+        let result = try await PipelineExecutor.shared.executePipeline(
             steps: pipelineSteps,
             context: context,
             operation: operation,
@@ -473,6 +467,76 @@ final class PipelineRunner: Sendable
             permissionsMode: permissionsMode,
             operationProgress: operationProgress
         )
+        // Binding record follows the signing that actually succeeded:
+        // developer-certificate apps are marked (remaining-days display,
+        // excluded from personal refresh), personal apps unmarked.
+        switch operation {
+        case .install, .update, .reinstall, .refresh, .resign:
+            if useEnterprise {
+                EnterpriseSigningManager.shared.markEnterpriseInstalled(bundleIdentifier: result.bundleIdentifier)
+                EnterpriseSigningManager.shared.markEnterpriseInstalled(bundleIdentifier: result.resignedBundleIdentifier)
+            } else {
+                EnterpriseSigningManager.shared.unmarkEnterpriseInstalled(bundleIdentifier: result.bundleIdentifier)
+                EnterpriseSigningManager.shared.unmarkEnterpriseInstalled(bundleIdentifier: result.resignedBundleIdentifier)
+            }
+        default:
+            break
+        }
+        return result
+    }
+
+    private func targetBundleIdentifier(for operation: AppOperation) -> String {
+        switch operation {
+        case .install(_, let customID), .update(_, let customID), .reinstall(_, let customID):
+            if let customID, !customID.isEmpty { return customID }
+        default:
+            break
+        }
+        if let installed = operation.app as? InstalledApp,
+           let customID = installed.customBundleIdentifier, !customID.isEmpty {
+            return customID
+        }
+        return operation.bundleIdentifier
+    }
+
+    /// Whether this operation signs with the imported developer /
+    /// enterprise certificate. Rules, in order:
+    /// - install/update/reinstall: explicit dialog choice wins; then
+    ///   already developer-signed stays; then a bound personal account
+    ///   stays personal; a brand-new app defaults to the developer
+    ///   certificate when a ready profile covers it.
+    /// - refresh: manual refresh (convertRefresh) converts personal
+    ///   apps when a ready profile covers the bundle ID without
+    ///   renaming it; background refresh keeps original signing.
+    /// - everything else (resign, activate, ...): original signing.
+    private func enterpriseDecision(for operation: AppOperation,
+                                    convertRefresh: Bool,
+                                    consumeInstallChoice: Bool = false) async -> Bool {
+        let manager = EnterpriseSigningManager.shared
+        var ids = [operation.bundleIdentifier]
+        if let installed = operation.app as? InstalledApp {
+            ids += [installed.bundleIdentifier, installed.resignedBundleIdentifier, installed.customBundleIdentifier].compactMap { $0 }
+        }
+        let marked = manager.isEnterpriseInstalled(bundleIdentifiers: ids)
+        switch operation {
+        case .install, .update, .reinstall:
+            let choice = consumeInstallChoice
+                ? manager.consumeInstallChoice(bundleIdentifiers: ids)
+                : manager.peekInstallChoice(bundleIdentifiers: ids)
+            if let choice { return choice }
+            if marked { return true }
+            let bound = await MainActor.run {
+                ids.contains { MultiAccountManager.shared.boundInstallAccount(forBundleIdentifier: $0) != nil }
+            }
+            if bound { return false }
+            return manager.canConvertToDeveloperCertificate(bundleIdentifier: targetBundleIdentifier(for: operation))
+        case .refresh:
+            if marked { return true }
+            guard convertRefresh else { return false }
+            return manager.canConvertToDeveloperCertificate(bundleIdentifier: targetBundleIdentifier(for: operation))
+        default:
+            return marked
+        }
     }
 }
 

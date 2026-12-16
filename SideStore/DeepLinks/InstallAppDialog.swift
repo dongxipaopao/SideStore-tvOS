@@ -273,8 +273,9 @@ public enum InstallAppDialog {
                     do {
                         if defaultEnterprise, let profile = defaultProfile {
                             try EnterpriseSigningManager.shared.select(profile: profile)
+                            EnterpriseSigningManager.shared.requestInstallChoice(enterprise: true, bundleIdentifier: bundleIdentifier)
                         } else {
-                            EnterpriseSigningManager.shared.disable()
+                            EnterpriseSigningManager.shared.requestInstallChoice(enterprise: false, bundleIdentifier: bundleIdentifier)
                             if let bundleIdentifier = bundleIdentifier {
                                 _ = try await MultiAccountManager.shared.ensureBoundAccountForInstall(bundleIdentifier: bundleIdentifier)
                             }
@@ -368,12 +369,11 @@ public enum InstallAppDialog {
             picker.addAction(UIAlertAction(title: title, style: .default) { _ in
                 Task { @MainActor in
                     do {
-                        // Personal choice turns enterprise mode off so the
-                        // pipeline signs with this account.
-                        EnterpriseSigningManager.shared.disable()
-                        if let bundleIdentifier = bundleIdentifier ?? bound?.bundleIdentifier {
-                            EnterpriseSigningManager.shared.unmarkEnterpriseInstalled(bundleIdentifier: bundleIdentifier)
-                        }
+                        // One-shot personal choice for this install; the
+                        // binding record updates only after it succeeds.
+                        EnterpriseSigningManager.shared.requestInstallChoice(
+                            enterprise: false,
+                            bundleIdentifier: bundleIdentifier ?? bound?.bundleIdentifier)
                         try await MultiAccountManager.shared.switchToAccount(identifier: account.identifier)
                         // Explicit override for an already-installed app:
                         // stop the pipeline switching back to the bound account.
@@ -410,6 +410,7 @@ public enum InstallAppDialog {
                 picker.addAction(UIAlertAction(title: title, style: .default) { _ in
                     do {
                         try EnterpriseSigningManager.shared.select(profile: profile)
+                        EnterpriseSigningManager.shared.requestInstallChoice(enterprise: true, bundleIdentifier: bundleIdentifier ?? bound?.bundleIdentifier)
                         onConfirm()
                     } catch {
                         self.presentSwitchError(error, from: presentingVC, onCancel: onCancel)

@@ -776,7 +776,7 @@ private extension MyAppsViewController
     
     func refresh(_ installedApps: [InstalledApp], showFailureToast: Bool = true, completionHandler: @escaping ([String : Result<InstalledApp, Error>]) -> Void)
     {
-        let group = AppManager.shared.refresh(installedApps, presentingViewController: self, group: self.isRefreshingAllApps ? self.refreshGroup : nil)
+        let group = AppManager.shared.refresh(installedApps, presentingViewController: self, group: self.isRefreshingAllApps ? self.refreshGroup : nil, convertToDeveloperCertificate: true)
         group.completionHandler = { (results) in
             DispatchQueue.main.async {
                 guard showFailureToast else { return }
@@ -947,13 +947,19 @@ private extension MyAppsViewController
             // account failing (e.g. needs re-login) does not stop the rest.
             // The originally active account is restored at the end.
             let originalAccountIdentifier = MultiAccountManager.shared.activeAccountInfo()?.identifier
+            // Manual Refresh All converts personal apps to the
+            // developer certificate when a ready profile covers them
+            // (no account switch needed for those); the rest refresh
+            // under their bound personal account as before.
             var groups: [(identifier: String?, appleID: String?, apps: [InstalledApp])] = []
             for app in installedApps {
-                let identifier = app.team?.account?.identifier
+                let convertible = EnterpriseSigningManager.shared.canConvertToDeveloperCertificate(
+                    bundleIdentifier: app.customBundleIdentifier ?? app.bundleIdentifier)
+                let identifier = convertible ? nil : app.team?.account?.identifier
                 if let index = groups.firstIndex(where: { $0.identifier == identifier }) {
                     groups[index].apps.append(app)
                 } else {
-                    groups.append((identifier, app.team?.account?.appleID, [app]))
+                    groups.append((identifier, convertible ? nil : app.team?.account?.appleID, [app]))
                 }
             }
             // Refresh the current account's group first.

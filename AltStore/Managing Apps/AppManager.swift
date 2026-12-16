@@ -518,11 +518,14 @@ final class AppManager: ObservableObject, @unchecked Sendable
     func refresh(_ installedApps: [InstalledApp],
                  presentingViewController: UIViewController?,
                  dbContext: NSManagedObjectContext? = nil,
-                 group: RefreshGroup? = nil) -> RefreshGroup
+                 group: RefreshGroup? = nil,
+                 convertToDeveloperCertificate: Bool = false) -> RefreshGroup
     {
         // Developer-certificate apps never refresh: valid until the
-        // provisioning profile expires. Covers manual refresh, Refresh
-        // All, background refresh and intents through this one entry.
+        // provisioning profile expires. Manual refresh converts
+        // personal apps to the developer certificate when a ready
+        // profile covers them; background refresh keeps original
+        // signing (convertToDeveloperCertificate == false).
         let installedApps = installedApps.filter { !$0.isDeveloperCertificateSigned }
         debugLog("[AppManager] refresh() called for apps: \(installedApps.map { $0.bundleIdentifier })")
         let pipelineHandler = self.makePipelineHandler(presentingViewController: presentingViewController)
@@ -546,7 +549,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
 
         actualGroup.activeTask = Task.detached {
             do {
-                try await self.pipelineRunner.perform(installedApps.map { .refresh($0) }, handler: pipelineHandler, group: actualGroup)
+                try await self.pipelineRunner.perform(installedApps.map { .refresh($0) }, handler: pipelineHandler, group: actualGroup, convertRefreshToDeveloperCertificate: convertToDeveloperCertificate)
             } catch {
                 actualGroup.error = error
                 let results = Dictionary(uniqueKeysWithValues: installedApps.map { ($0.bundleIdentifier, Result<InstalledApp, Error>.failure(error)) })
@@ -664,6 +667,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
     @discardableResult
     func backgroundRefresh(_ installedApps: [InstalledApp],
                            presentsNotifications: Bool = false,
+                           convertToDeveloperCertificate: Bool = false,
                            completionHandler: @escaping (Result<[String: Result<InstalledApp, Error>], Error>) -> Void) throws -> BackgroundRefreshAppsOperation
     {
         let dbBackgroundContext = DatabaseManager.shared.persistentContainer.newBackgroundContext()
@@ -672,6 +676,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
         Task.detached {
             do {
                 backgroundRefreshAppsOperation.presentsFinishedNotification = presentsNotifications
+                backgroundRefreshAppsOperation.convertToDeveloperCertificate = convertToDeveloperCertificate
                 
                 let result = try await backgroundRefreshAppsOperation.execute()
                 completionHandler(.success(result))

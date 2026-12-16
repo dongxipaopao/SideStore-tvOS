@@ -14,6 +14,9 @@ final class BackgroundRefreshAppsOperation: BaseStandaloneOperation<OperationCon
     let installedApps: [InstalledApp]
     
     var presentsFinishedNotification: Bool = true
+    /// User-invoked Refresh All (intents) converts to the developer
+    /// certificate; automatic background refresh does not.
+    var convertToDeveloperCertificate: Bool = false
     var ignoresServerNotFoundError: Bool = true
     
     private let refreshIdentifier: String = UUID().uuidString
@@ -39,7 +42,7 @@ final class BackgroundRefreshAppsOperation: BaseStandaloneOperation<OperationCon
 
     private func refresh(_ apps: [InstalledApp]) async throws -> [String: Result<InstalledApp, Error>] {
         return try await withCheckedThrowingContinuation { continuation in
-            let group = AppManager.shared.refresh(apps, presentingViewController: nil)
+            let group = AppManager.shared.refresh(apps, presentingViewController: nil, convertToDeveloperCertificate: convertToDeveloperCertificate)
             group.completionHandler = { (results) in
                 self.setProgress(100)
                 continuation.resume(returning: results)

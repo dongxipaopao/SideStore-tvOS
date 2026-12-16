@@ -18,7 +18,15 @@ public final class EnterpriseSigningManager: @unchecked Sendable {
     private let profileUUIDKey = "enterpriseSigningProfileUUID"
     private let enterpriseBundleIDsKey = "enterpriseSigningBundleIDs"
     private let lock = NSLock()
-    private var pipelineOverride = false
+    /// Per-pipeline signing decision: true = enterprise/developer
+    /// certificate, false = personal account (suppresses the global
+    /// toggle for this pipeline), nil = no pipeline running.
+    private var pipelineOverride: Bool?
+    private var pipelineProfileUUID: UUID?
+    /// One-shot signing choice from the install dialog, keyed by bundle
+    /// ID ("" = bundle ID not known yet, e.g. remote-URL install).
+    /// Consumed by the install pipeline; refresh never consumes it.
+    private var pendingInstallChoices: [String: Bool] = [:]
 
     private init() {}
 
@@ -28,13 +36,15 @@ public final class EnterpriseSigningManager: @unchecked Sendable {
         public let team: ALTTeam
     }
 
-    /// True when the user turned enterprise mode on, or while a pipeline for
-    /// an enterprise-installed app is running (refresh must stay enterprise
-    /// even if a later personal install turned the global toggle off).
+    /// Effective enterprise state for the current pipeline. The global
+    /// toggle alone must never decide how an existing app is signed:
+    /// every pipeline pins its own decision (see PipelineRunner), and a
+    /// personal pipeline suppresses enterprise even when the toggle is
+    /// on. Outside a pipeline this reflects the settings toggle.
     public var isEnabled: Bool {
         get {
             lock.lock(); defer { lock.unlock() }
-            return pipelineOverride || UserDefaults.standard.bool(forKey: enabledKey)
+            return pipelineOverride ?? UserDefaults.standard.bool(forKey: enabledKey)
         }
         set {
             UserDefaults.standard.set(newValue, forKey: enabledKey)
@@ -42,12 +52,39 @@ public final class EnterpriseSigningManager: @unchecked Sendable {
         }
     }
 
-    public func beginPipelineEnterprise() {
-        lock.lock(); pipelineOverride = true; lock.unlock()
+    public func beginPipeline(enterprise: Bool, profileUUID: UUID? = nil) {
+        lock.lock(); pipelineOverride = enterprise; pipelineProfileUUID = profileUUID; lock.unlock()
     }
 
-    public func endPipelineEnterprise() {
-        lock.lock(); pipelineOverride = false; lock.unlock()
+    public func endPipeline() {
+        lock.lock(); pipelineOverride = nil; pipelineProfileUUID = nil; lock.unlock()
+    }
+
+    // MARK: - One-shot install choice
+
+    /// Records the signing choice made in the install dialog for the
+    /// next install/update/reinstall of this bundle ID. Refresh never
+    /// consumes it, so a stale choice cannot convert apps later.
+    public func requestInstallChoice(enterprise: Bool, bundleIdentifier: String?) {
+        lock.lock(); defer { lock.unlock() }
+        pendingInstallChoices[(bundleIdentifier ?? "").lowercased()] = enterprise
+    }
+
+    public func peekInstallChoice(bundleIdentifiers: [String]) -> Bool? {
+        lock.lock(); defer { lock.unlock() }
+        for id in bundleIdentifiers {
+            if let choice = pendingInstallChoices[id.lowercased()] { return choice }
+        }
+        return pendingInstallChoices[""]
+    }
+
+    @discardableResult
+    public func consumeInstallChoice(bundleIdentifiers: [String]) -> Bool? {
+        lock.lock(); defer { lock.unlock() }
+        for id in bundleIdentifiers {
+            if let choice = pendingInstallChoices.removeValue(forKey: id.lowercased()) { return choice }
+        }
+        return pendingInstallChoices.removeValue(forKey: "")
     }
 
     // MARK: - Per-app enterprise binding
@@ -66,20 +103,59 @@ public final class EnterpriseSigningManager: @unchecked Sendable {
         var ids = enterpriseBundleIDs; ids.remove(bundleIdentifier); enterpriseBundleIDs = ids
     }
 
-    public func shouldUseEnterprise(bundleIdentifiers: [String]) -> Bool {
-        if UserDefaults.standard.bool(forKey: enabledKey) { return true }
-        return isEnterpriseInstalled(bundleIdentifiers: bundleIdentifiers)
-    }
-
     /// True only for apps recorded as installed with the enterprise /
-    /// developer certificate (.p12 + .mobileprovision). Unlike
-    /// `shouldUseEnterprise`, the global toggle does not count: turning
-    /// enterprise mode on must not reclassify personal-account apps.
-    /// Developer-certificate apps need no refresh; they live until the
-    /// provisioning profile expires.
+    /// developer certificate (.p12 + .mobileprovision). The global
+    /// toggle does not count: turning enterprise mode on must not
+    /// reclassify personal-account apps. Developer-certificate apps
+    /// need no refresh; they live until the profile expires.
     public func isEnterpriseInstalled(bundleIdentifiers: [String]) -> Bool {
         let marked = enterpriseBundleIDs
         return bundleIdentifiers.contains { marked.contains($0) }
+    }
+
+    /// A ready profile that can sign this bundle ID without renaming
+    /// it (wildcard covering it, or exact match). Renaming would
+    /// orphan the installed app's data, so exact profiles for a
+    /// different bundle ID never qualify for conversion.
+    public func conversionProfile(forBundleIdentifier bundleIdentifier: String) -> ALTProvisioningProfile? {
+        readyProfiles().first { profile in
+            Self.bundleIdentifier(bundleIdentifier, matches: profile)
+                && Self.resolvedBundleIdentifier(for: profile, target: bundleIdentifier) == bundleIdentifier
+        }
+    }
+
+    public func canConvertToDeveloperCertificate(bundleIdentifier: String) -> Bool {
+        conversionProfile(forBundleIdentifier: bundleIdentifier) != nil
+    }
+
+    /// Apps converted by the 0.7.20 Refresh All bug are genuinely
+    /// developer-signed (data intact, ~359 days) but were never
+    /// marked. Detect them by signing-certificate serial + profile
+    /// expiry matching an imported profile, adopt them into the
+    /// binding record, and treat them as developer-signed from then
+    /// on: remaining-days display, no personal refresh.
+    public func adoptIfDeveloperSigned(bundleIdentifiers: [String],
+                                       certificateSerialNumber: String?,
+                                       expirationDate: Date) -> Bool {
+        if isEnterpriseInstalled(bundleIdentifiers: bundleIdentifiers) { return true }
+        guard let serial = certificateSerialNumber, !serial.isEmpty,
+              expirationDate > Date().addingTimeInterval(30 * 24 * 60 * 60) else { return false }
+        let cleanSerial = { (value: String) in
+            value.uppercased().filter { $0.isHexDigit }
+        }
+        for profile in readyProfiles() {
+            guard abs(profile.expirationDate.timeIntervalSince(expirationDate)) < 2 * 24 * 60 * 60,
+                  bundleIdentifiers.contains(where: { Self.bundleIdentifier($0, matches: profile) }),
+                  let certificate = ProfileManager.shared.getMatchingCertificate(for: profile),
+                  cleanSerial(certificate.serialNumber) == cleanSerial(serial)
+            else { continue }
+            if let primary = bundleIdentifiers.first {
+                markEnterpriseInstalled(bundleIdentifier: primary)
+            }
+            debugLog("[EnterpriseSigning] Adopted already developer-signed app \(bundleIdentifiers.first ?? "?") into binding record.")
+            return true
+        }
+        return false
     }
 
     /// Expiry of the imported profile that signed one of these bundle IDs
@@ -138,7 +214,8 @@ public final class EnterpriseSigningManager: @unchecked Sendable {
     /// so installs fail loudly instead of silently falling back to Apple ID.
     public func configuration() throws -> Configuration? {
         guard isEnabled else { return nil }
-        guard let profile = selectedProfile else {
+        lock.lock(); let pipelineUUID = pipelineProfileUUID; lock.unlock()
+        guard let profile = pipelineUUID.flatMap({ ProfileManager.shared.getProfile(uuid: $0) }) ?? selectedProfile else {
             throw OperationError.invalidParameters(
                 "Enterprise signing is on but no provisioning profile is selected. " +
                 "Import the .mobileprovision in Settings -> Advanced -> Profile Management and select it under Enterprise Signing."
@@ -201,8 +278,10 @@ extension InstalledApp {
     /// (.p12 + .mobileprovision): no refresh, valid until the profile
     /// expires. Personal free-account apps keep the 7-day refresh cycle.
     var isDeveloperCertificateSigned: Bool {
-        EnterpriseSigningManager.shared.isEnterpriseInstalled(
-            bundleIdentifiers: [bundleIdentifier, resignedBundleIdentifier, customBundleIdentifier].compactMap { $0 }
+        EnterpriseSigningManager.shared.adoptIfDeveloperSigned(
+            bundleIdentifiers: [bundleIdentifier, resignedBundleIdentifier, customBundleIdentifier].compactMap { $0 },
+            certificateSerialNumber: certificateSerialNumber,
+            expirationDate: expirationDate
         )
     }
 
