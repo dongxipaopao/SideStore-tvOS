@@ -438,7 +438,11 @@ final class PipelineRunner: Sendable
             : nil
         EnterpriseSigningManager.shared.beginPipeline(enterprise: useEnterprise, profileUUID: pipelineProfile?.uuid)
         defer { EnterpriseSigningManager.shared.endPipeline() }
-        if useEnterprise, let enterprise = try EnterpriseSigningManager.shared.configuration() {
+        if useEnterprise {
+            // Throws instead of silently falling back to personal
+            // signing when the toggle is off or no pair is ready.
+            let enterprise = try EnterpriseSigningManager.shared
+                .configurationForDeveloperSigning(preferredProfile: pipelineProfile)
             context.overrideProvisioningProfile = enterprise.profile
             context.overrideSigningCertificate = enterprise.certificate
             context.appendTeamID = false
@@ -597,7 +601,13 @@ final class PipelineRunner: Sendable
         if let installed = operation.app as? InstalledApp {
             ids += [installed.bundleIdentifier, installed.resignedBundleIdentifier, installed.customBundleIdentifier].compactMap { $0 }
         }
+        // Already developer-signed apps must never refresh back to
+        // a personal account: check the binding record and the
+        // certificate-serial/expiry evidence (adopting unmarked
+        // 0.7.20 conversions), for manual, Refresh All and
+        // background refresh alike.
         let marked = manager.isEnterpriseInstalled(bundleIdentifiers: ids)
+            || (operation.app as? InstalledApp)?.isDeveloperCertificateSigned == true
         switch operation {
         case .install, .update, .reinstall:
             let choice = consumeInstallChoice

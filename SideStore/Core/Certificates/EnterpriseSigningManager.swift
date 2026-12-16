@@ -158,8 +158,11 @@ public final class EnterpriseSigningManager: @unchecked Sendable {
             value.uppercased().filter { $0.isHexDigit }
         }
         for profile in readyProfiles() {
+            // No bundle-ID match requirement: apps signed with the
+            // single exact profile kept their own IDs, so the
+            // profile ID matches none of them. Certificate serial
+            // + long expiry is the developer-signing evidence.
             guard abs(profile.expirationDate.timeIntervalSince(expirationDate)) < 2 * 24 * 60 * 60,
-                  bundleIdentifiers.contains(where: { Self.bundleIdentifier($0, matches: profile) }),
                   let certificate = ProfileManager.shared.getMatchingCertificate(for: profile),
                   cleanSerial(certificate.serialNumber) == cleanSerial(serial)
             else { continue }
@@ -233,6 +236,24 @@ public final class EnterpriseSigningManager: @unchecked Sendable {
             throw OperationError.invalidParameters(
                 "Enterprise signing is on but no provisioning profile is selected. " +
                 "Import the .mobileprovision in Settings -> Advanced -> Profile Management and select it under Enterprise Signing."
+            )
+        }
+        let certificate = try Self.validate(profile: profile)
+        let team = ALTTeam(identifier: profile.teamIdentifier, name: profile.teamName, type: .organization)
+        return Configuration(profile: profile, certificate: certificate, team: team)
+    }
+
+    /// Configuration for a per-app developer-signing decision,
+    /// independent of the global enterprise toggle: an app that is
+    /// already developer-signed (or converting) must never fall
+    /// back to personal signing just because the toggle is off.
+    /// Throws when no ready profile/certificate pair exists so the
+    /// operation fails loudly instead of silently downgrading.
+    public func configurationForDeveloperSigning(preferredProfile: ALTProvisioningProfile?) throws -> Configuration {
+        guard let profile = preferredProfile ?? readyProfiles().first else {
+            throw OperationError.invalidParameters(
+                "该应用已用开发者证书签名，但现在没有可用的描述文件+证书，已中止以免回退个人账号签名（7 天）。" +
+                "请在设置里导入 .p12 和 .mobileprovision 后重试。"
             )
         }
         let certificate = try Self.validate(profile: profile)
