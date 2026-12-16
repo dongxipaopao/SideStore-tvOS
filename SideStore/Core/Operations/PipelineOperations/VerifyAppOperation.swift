@@ -119,8 +119,17 @@ final class VerifyAppOperation: BasePipelineOperation<InstallAppOperationContext
         var hasher = SHA256()
         let handle = try FileHandle(forReadingFrom: ipaURL)
         defer { try? handle.close() }
-        while let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty {
-            hasher.update(data: chunk)
+        while true {
+            // Per-chunk pool so autoreleased chunk Data does not
+            // accumulate to the size of a multi-GB IPA.
+            let done = try autoreleasepool { () throws -> Bool in
+                guard let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty else {
+                    return true
+                }
+                hasher.update(data: chunk)
+                return false
+            }
+            if done { break }
         }
         let sha256Hash = hasher.finalize()
         let hashString = sha256Hash.compactMap { String(format: "%02x", $0) }.joined()
