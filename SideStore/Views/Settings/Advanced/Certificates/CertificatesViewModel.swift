@@ -347,11 +347,17 @@ class CertificatesViewModel: ObservableObject {
     func resumeAfterPasswordPrompt() {
         if awaitingPassword { cancelImport() }
         importPasswordInput = ""; importPasswordError = nil
-        processNextImport()
+        // Wait for the password sheet dismissal before presenting the next
+        // password sheet or the summary alert.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            self?.processNextImport()
+        }
     }
-    
+
     private func showImportSummaryAlert() {
-        self.showImportSummary = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            self?.showImportSummary = true
+        }
     }
     
     func createCertificate(machineName: String, type: CertificateType = .development, presentingViewController: UIViewController?) {

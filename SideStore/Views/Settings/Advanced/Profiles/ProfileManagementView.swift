@@ -10,12 +10,6 @@ import SwiftUI
 import SideSign
 import UniformTypeIdentifiers
 
-struct PendingProfileImport: Identifiable {
-    let id = UUID()
-    let profile: ALTProvisioningProfile
-    let analysis: ProfileManager.CertificateAnalysisResult
-}
-
 struct ProfileManagementView: View {
     weak var presentingViewController: UIViewController?
 
@@ -29,7 +23,6 @@ struct ProfileManagementView: View {
     @State private var showDeleteConfirmation = false
     @State private var showPortalDeleteConfirmation = false
     @State private var profileToShareURL: URL? = nil
-    @State private var pendingImport: PendingProfileImport? = nil
     @State private var profileToEditOnPortal: ALTListedProvisioningProfile? = nil
     @State private var showAddOptions = false
     @State private var navigateToPortalProfiles = false
@@ -246,7 +239,7 @@ struct ProfileManagementView: View {
                         .foregroundColor(.primary)
                         .cornerRadius(20)
                         .shadow(radius: 6)
-                        .padding(.bottom, 20)
+                        .padding(.bottom, 100)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
                 .animation(.easeInOut, value: viewModel.toastMessage)
@@ -279,12 +272,33 @@ struct ProfileManagementView: View {
         ) { result in
             switch result {
             case .success(let urls):
-                guard let url = urls.first else { return }
-                guard url.startAccessingSecurityScopedResource() else { return }
-                defer { url.stopAccessingSecurityScopedResource() }
-                handleFileSelected(at: url)
+                guard let url = urls.first else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        viewModel.errorMessage = "No file was selected."
+                    }
+                    return
+                }
+                // Read the bytes now while security scope is valid; process
+                // after the picker finishes dismissing, otherwise SwiftUI
+                // swallows the follow-up alert/toast (silent no-op import).
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let data = try Data(contentsOf: url)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        handleProfileData(data)
+                    }
+                } catch {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        viewModel.errorMessage = "Could not read the selected file: \(error.localizedDescription)"
+                    }
+                }
             case .failure(let error):
-                viewModel.showToast("Import canceled: \(error.localizedDescription)")
+                let nsError = error as NSError
+                if nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    viewModel.errorMessage = "Import failed: \(error.localizedDescription)"
+                }
             }
         }
         .sheet(isPresented: Binding<Bool>(
@@ -307,37 +321,6 @@ struct ProfileManagementView: View {
                             }
                         }
                     }
-            }
-        }
-        .alert(item: $pendingImport) { pending in
-            switch pending.analysis {
-            case .signable(let certName, _):
-                return Alert(
-                    title: Text("Link Signing Certificate?"),
-                    message: Text("Found matching signing certificate '\(certName)' with private key in SideStore.\n\nWould you like to link and save this profile?"),
-                    primaryButton: .default(Text("Link & Save")) {
-                        commitImport(pending.profile)
-                    },
-                    secondaryButton: .cancel()
-                )
-            case .publicOnly(let certName, _):
-                return Alert(
-                    title: Text("Missing Private Key"),
-                    message: Text("Found certificate '\(certName)' in this profile, but no matching private key (.p12) was found in SideStore.\n\nContinuing means this profile will not be usable for signing apps until a matching signing certificate with private key is imported."),
-                    primaryButton: .destructive(Text("Import Anyway")) {
-                        commitImport(pending.profile)
-                    },
-                    secondaryButton: .cancel()
-                )
-            case .noMatch(let count):
-                return Alert(
-                    title: Text("No Matching Signing Certificate"),
-                    message: Text("This provisioning profile contains \(count) developer certificate(s), but none match any signing certificates in SideStore.\n\nContinuing means this profile will not be usable for signing apps until a matching signing certificate with private key is imported."),
-                    primaryButton: .destructive(Text("Import Anyway")) {
-                        commitImport(pending.profile)
-                    },
-                    secondaryButton: .cancel()
-                )
             }
         }
         .alert(isPresented: $showDeleteConfirmation) {
@@ -420,22 +403,29 @@ struct ProfileManagementView: View {
 
     private func handleFileSelected(at url: URL) {
         do {
-            let data = try Data(contentsOf: url)
-            let profile = try ALTProvisioningProfile(data: data)
-            let analysis = ProfileManager.shared.analyzeCertificates(for: profile)
-            self.pendingImport = PendingProfileImport(profile: profile, analysis: analysis)
+            handleProfileData(try Data(contentsOf: url))
         } catch {
-            viewModel.showToast("Invalid provisioning profile: \(error.localizedDescription)")
+            viewModel.errorMessage = "Could not read the selected file: \(error.localizedDescription)"
         }
     }
 
-    private func commitImport(_ profile: ALTProvisioningProfile) {
+    /// Import immediately on selection (no confirmation alert): the old
+    /// pendingImport alert was presented during fileImporter dismissal and
+    /// SwiftUI silently dropped it, leaving Total at 0 with no feedback.
+    private func handleProfileData(_ data: Data) {
         do {
+            let profile = try ALTProvisioningProfile(data: data)
+            let analysis = ProfileManager.shared.analyzeCertificates(for: profile)
             _ = try ProfileManager.shared.importProfile(data: profile.data)
             viewModel.loadProfiles(isPullToRefresh: false)
-            viewModel.showToast("Imported '\(profile.name)' successfully")
+            switch analysis {
+            case .signable:
+                viewModel.showToast("Imported '\(profile.name)' — ready, matching .p12 found. Select it above to enable enterprise signing.")
+            case .publicOnly, .noMatch:
+                viewModel.showToast("Imported '\(profile.name)' — no matching .p12 yet. Import the .p12 in Certificate Management, then select it above.")
+            }
         } catch {
-            viewModel.showToast("Failed to import profile: \(error.localizedDescription)")
+            viewModel.errorMessage = "Invalid provisioning profile: \(error.localizedDescription)"
         }
     }
 
@@ -450,7 +440,8 @@ struct ProfileManagementView: View {
 
     private func importProfileAction() {
         #if !os(tvOS)
-        showFileImporter = true
+        // Let the confirmation dialog finish dismissing first.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showFileImporter = true }
         #else
         guard let topVC = presentingViewController ?? UIApplication.shared.topViewController() else { return }
         TVWebFileTransferManager.shared.startImport(

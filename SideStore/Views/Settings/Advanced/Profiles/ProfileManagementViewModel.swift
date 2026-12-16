@@ -136,7 +136,7 @@ final class ProfileManagementViewModel: ObservableObject, @unchecked Sendable {
         withAnimation {
             self.toastMessage = message
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
             withAnimation {
                 if self?.toastMessage == message {
                     self?.toastMessage = nil

@@ -253,6 +253,14 @@ struct CertificatesView: View {
     private func processSelectedFiles() {
         guard let result = selectedImport else { return }
         selectedImport = nil
+        // Present the password sheet / summary only after the picker sheet
+        // has fully dismissed, or SwiftUI may swallow the presentation.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            processSelectedFiles(result)
+        }
+    }
+
+    private func processSelectedFiles(_ result: Result<[ImportedLocalFile], Error>) {
         switch result {
             case .success(let files):
                 switch fileImportMode {
