@@ -426,7 +426,10 @@ public extension InstalledApp
                                              sortedBy: [NSSortDescriptor(keyPath: \InstalledApp.expirationDate, ascending: true)],
                                              in: context)
         
-        if let altStoreApp = InstalledApp.fetchAltStore(in: context)
+        // Developer-certificate apps need no refresh.
+        installedApps.removeAll { $0.isDeveloperCertificateSigned }
+
+        if let altStoreApp = InstalledApp.fetchAltStore(in: context), !altStoreApp.isDeveloperCertificateSigned
         {
             // Refresh AltStore last since it causes app to quit.
             
@@ -466,7 +469,9 @@ public extension InstalledApp
                                              sortedBy: [NSSortDescriptor(keyPath: \InstalledApp.expirationDate, ascending: true)],
                                              in: context)
         
-        if let altStoreApp = InstalledApp.fetchAltStore(in: context), altStoreApp.refreshedDate < date
+        installedApps.removeAll { $0.isDeveloperCertificateSigned }
+
+        if let altStoreApp = InstalledApp.fetchAltStore(in: context), !altStoreApp.isDeveloperCertificateSigned, altStoreApp.refreshedDate < date
         {
             if let storeApp = altStoreApp.storeApp
             {

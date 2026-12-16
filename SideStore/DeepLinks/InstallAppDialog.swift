@@ -344,7 +344,7 @@ public enum InstallAppDialog {
     ) {
         let picker = UIAlertController(
             title: "选择签名账号",
-            message: "个人账号：App 绑到所选账号，刷新自动用该账号。企业/开发者证书：不占 App ID、不绑个人账号，刷新走证书。",
+            message: "个人账号：App 绑到所选账号，刷新自动用该账号。企业/开发者证书：不占 App ID、不绑个人账号，不需要刷新，只看描述文件剩余天数。",
             preferredStyle: .actionSheet
         )
         if let popover = picker.popoverPresentationController {

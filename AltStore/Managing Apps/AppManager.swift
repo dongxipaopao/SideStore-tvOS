@@ -520,9 +520,13 @@ final class AppManager: ObservableObject, @unchecked Sendable
                  dbContext: NSManagedObjectContext? = nil,
                  group: RefreshGroup? = nil) -> RefreshGroup
     {
+        // Developer-certificate apps never refresh: valid until the
+        // provisioning profile expires. Covers manual refresh, Refresh
+        // All, background refresh and intents through this one entry.
+        let installedApps = installedApps.filter { !$0.isDeveloperCertificateSigned }
         debugLog("[AppManager] refresh() called for apps: \(installedApps.map { $0.bundleIdentifier })")
         let pipelineHandler = self.makePipelineHandler(presentingViewController: presentingViewController)
-        
+
         let actualGroup: RefreshGroup
         if let group = group {
             actualGroup = group
@@ -530,7 +534,16 @@ final class AppManager: ObservableObject, @unchecked Sendable
             let context = self.getValidDbContext(dbContext)
             actualGroup = RefreshGroup(dbContext: context)
         }
-        
+
+        guard !installedApps.isEmpty else {
+            // Nothing to refresh; complete asynchronously so callers can
+            // assign completionHandler after this returns.
+            actualGroup.activeTask = Task.detached {
+                actualGroup.completionHandler?([:])
+            }
+            return actualGroup
+        }
+
         actualGroup.activeTask = Task.detached {
             do {
                 try await self.pipelineRunner.perform(installedApps.map { .refresh($0) }, handler: pipelineHandler, group: actualGroup)

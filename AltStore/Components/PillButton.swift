@@ -239,6 +239,20 @@ class PillButton: UIButton
 extension PillButton {
     func configure(for installedApp: InstalledApp) {
         let currentDate = Date()
+
+        // Developer-certificate apps need no refresh: the pill is a plain
+        // remaining-days label until the provisioning profile expires.
+        if installedApp.isDeveloperCertificateSigned {
+            let expirationDate = installedApp.developerCertificateExpirationDate
+            if currentDate > expirationDate {
+                self.setDisplayState(.expired)
+            } else {
+                let days = installedApp.developerCertificateDaysRemaining
+                self.setDisplayState(.active(title: "剩余 \(days) 天", daysRemaining: days))
+            }
+            return
+        }
+
         let expirationDate = installedApp.expirationDate
         let isExpired = currentDate > expirationDate
         

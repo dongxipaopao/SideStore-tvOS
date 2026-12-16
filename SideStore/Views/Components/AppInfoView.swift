@@ -119,8 +119,14 @@ struct AppInfoView: View {
                         InfoRow(label: "Team Name", value: team.name)
                         InfoRow(label: "Team ID", value: team.identifier)
                     }
-                    InfoRow(label: "Expiration Date", value: formatDate(provisioningProfile?.expirationDate ?? installedApp.expirationDate))
-                    InfoRow(label: "Refreshed Date", value: formatDate(provisioningProfile?.creationDate ?? installedApp.refreshedDate))
+                    if installedApp.isDeveloperCertificateSigned {
+                        // Developer-certificate apps need no refresh; only
+                        // the profile's remaining days matter.
+                        InfoRow(label: "剩余天数", value: "\(installedApp.developerCertificateDaysRemaining) 天（\(formatDate(installedApp.developerCertificateExpirationDate)) 到期）")
+                    } else {
+                        InfoRow(label: "Expiration Date", value: formatDate(provisioningProfile?.expirationDate ?? installedApp.expirationDate))
+                        InfoRow(label: "Refreshed Date", value: formatDate(provisioningProfile?.creationDate ?? installedApp.refreshedDate))
+                    }
                     InfoRow(label: "Installed Date", value: formatDate(installedApp.installedDate))
                     if let serialNumber = installedApp.certificateSerialNumber {
                         InfoRow(label: "Certificate Serial", value: serialNumber)

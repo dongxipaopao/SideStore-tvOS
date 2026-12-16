@@ -68,8 +68,33 @@ public final class EnterpriseSigningManager: @unchecked Sendable {
 
     public func shouldUseEnterprise(bundleIdentifiers: [String]) -> Bool {
         if UserDefaults.standard.bool(forKey: enabledKey) { return true }
+        return isEnterpriseInstalled(bundleIdentifiers: bundleIdentifiers)
+    }
+
+    /// True only for apps recorded as installed with the enterprise /
+    /// developer certificate (.p12 + .mobileprovision). Unlike
+    /// `shouldUseEnterprise`, the global toggle does not count: turning
+    /// enterprise mode on must not reclassify personal-account apps.
+    /// Developer-certificate apps need no refresh; they live until the
+    /// provisioning profile expires.
+    public func isEnterpriseInstalled(bundleIdentifiers: [String]) -> Bool {
         let marked = enterpriseBundleIDs
         return bundleIdentifiers.contains { marked.contains($0) }
+    }
+
+    /// Expiry of the imported profile that signed one of these bundle IDs
+    /// (selected profile first), or nil when no imported profile matches.
+    public func profileExpirationDate(bundleIdentifiers: [String]) -> Date? {
+        let profiles = ProfileManager.shared.getAllLocalProfiles()
+        let selected = selectedProfileUUID
+        let matching = profiles.filter { profile in
+            bundleIdentifiers.contains {
+                Self.bundleIdentifier($0, matches: profile)
+                    || $0.caseInsensitiveCompare(profile.bundleIdentifier) == .orderedSame
+            }
+        }
+        return matching.sorted { ($0.uuid == selected ? 0 : 1) < ($1.uuid == selected ? 0 : 1) }
+            .first?.expirationDate
     }
 
     /// Imported profiles that can sign right now (unexpired + matching .p12
@@ -168,5 +193,28 @@ public final class EnterpriseSigningManager: @unchecked Sendable {
     /// app's own ID, exact profiles force the profile's ID.
     public static func resolvedBundleIdentifier(for profile: ALTProvisioningProfile, target: String) -> String {
         isWildcard(profile.bundleIdentifier) ? target : profile.bundleIdentifier
+    }
+}
+
+extension InstalledApp {
+    /// Signed with an imported enterprise / developer certificate
+    /// (.p12 + .mobileprovision): no refresh, valid until the profile
+    /// expires. Personal free-account apps keep the 7-day refresh cycle.
+    var isDeveloperCertificateSigned: Bool {
+        EnterpriseSigningManager.shared.isEnterpriseInstalled(
+            bundleIdentifiers: [bundleIdentifier, resignedBundleIdentifier, customBundleIdentifier].compactMap { $0 }
+        )
+    }
+
+    /// When the signing profile expires. Falls back to the recorded
+    /// expiration date if the profile is no longer imported.
+    var developerCertificateExpirationDate: Date {
+        EnterpriseSigningManager.shared.profileExpirationDate(
+            bundleIdentifiers: [bundleIdentifier, resignedBundleIdentifier, customBundleIdentifier].compactMap { $0 }
+        ) ?? expirationDate
+    }
+
+    var developerCertificateDaysRemaining: Int {
+        max(0, Calendar.current.dateComponents([.day], from: Date(), to: developerCertificateExpirationDate).day ?? 0)
     }
 }

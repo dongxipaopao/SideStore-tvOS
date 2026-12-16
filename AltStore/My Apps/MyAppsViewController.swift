@@ -563,13 +563,21 @@ private extension MyAppsViewController
             
             let currentDate = Date()
             let isExpired = currentDate > installedApp.expirationDate
-            cell.bannerView.buttonLabel.isHidden = isExpired || installedApp.certificateStatus == .revoked
+            // Developer-certificate apps: pill already reads 剩余 X 天,
+            // no "Expires in" label and tapping it must not refresh.
+            let isDeveloperCertificate = installedApp.isDeveloperCertificateSigned
+            cell.bannerView.buttonLabel.isHidden = isDeveloperCertificate || isExpired || installedApp.certificateStatus == .revoked
             cell.bannerView.buttonLabel.text = NSLocalizedString("Expires in", comment: "")
-            
+
             cell.bannerView.button.removeTarget(self, action: nil, for: .primaryActionTriggered)
-            cell.bannerView.button.addTarget(self, action: #selector(MyAppsViewController.refreshApp(_:)), for: .primaryActionTriggered)
-            
-            cell.bannerView.button.accessibilityLabel = String(format: NSLocalizedString("Refresh %@", comment: ""), installedApp.name)
+            if !isDeveloperCertificate
+            {
+                cell.bannerView.button.addTarget(self, action: #selector(MyAppsViewController.refreshApp(_:)), for: .primaryActionTriggered)
+            }
+
+            cell.bannerView.button.accessibilityLabel = isDeveloperCertificate
+                ? "\(installedApp.name) 剩余 \(installedApp.developerCertificateDaysRemaining) 天"
+                : String(format: NSLocalizedString("Refresh %@", comment: ""), installedApp.name)
             
             if let storeApp = installedApp.storeApp, storeApp.isPledgeRequired, !storeApp.isPledged
             {
@@ -2469,6 +2477,11 @@ extension MyAppsViewController
         }
         
         actions = [refreshAction, resignAction, reinstallMenu, profileMenu, infoAction, deleteAppAction, removeAction]
+        if installedApp.isDeveloperCertificateSigned
+        {
+            // Developer-certificate apps need no refresh.
+            actions.removeAll { $0 === refreshAction }
+        }
         actions.append(infoAction)
         
         // Change the order of entries to make changes to how the context menu is displayed
