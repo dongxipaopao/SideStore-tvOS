@@ -252,7 +252,7 @@ class MyAppsViewController: UICollectionViewController
             if let cached = UIImage(contentsOfFile: destination.path), !TVAppIcon.isBlank(cached) {
                 return nil
             }
-            return AppleTVIconRequest(bundleIdentifier: app.resignedBundleIdentifier, destination: destination)
+            return AppleTVIconRequest(bundleIdentifier: app.resignedBundleIdentifier, candidateBundleIdentifiers: [app.bundleIdentifier, app.customBundleIdentifier].compactMap { $0 }.filter { $0 != app.resignedBundleIdentifier }, destination: destination)
         }
         AppleTVManager.shared.refreshIcons(requests)
     }
@@ -1991,6 +1991,7 @@ private extension MyAppsViewController
     
     private func performCheckForUpdates(completion: (() -> Void)? = nil)
     {
+        refreshMissingTVIcons()
         guard !self.isCheckingForUpdates else { return }
         self.isCheckingForUpdates = true
         

@@ -6,6 +6,7 @@ import TVPairCore
 
 struct AppleTVIconRequest: Sendable {
     let bundleIdentifier: String
+    var candidateBundleIdentifiers: [String] = []
     let destination: URL
 }
 
@@ -16,6 +17,7 @@ final class AppleTVManager: ObservableObject {
     static let iconsDidChange = Notification.Name("SideTVstore.iconsDidChange")
     static let operationsDidFinish = Notification.Name("SideTVstore.operationsDidFinish")
     private var iconRefresh: Task<Void, Never>?
+    private var pendingIconRequests: [AppleTVIconRequest] = []
     let discovery = BonjourDiscovery()
     private let vault = CredentialVault()
     @Published private(set) var saved: [SavedDevice] = []
@@ -337,34 +339,67 @@ final class AppleTVManager: ObservableObject {
         }
     }
     func refreshIcons(_ requests: [AppleTVIconRequest]) {
-        guard !changingTV, !requests.isEmpty, leases == 0, !busy, connecting == nil, iconRefresh == nil else { return }
-        leases = 1
+        guard !changingTV, !requests.isEmpty else { return }
+        // Merge into a pending queue instead of dropping the request.
+        // The readiness notification fires while `connecting` is still
+        // set (it is cleared in ready()'s defer after the send), so the
+        // old guard silently discarded exactly the retry that was
+        // supposed to recover icons after launch / cache clear, and
+        // nothing ever asked again.
+        for request in requests where !pendingIconRequests.contains(where: { $0.destination == request.destination }) {
+            pendingIconRequests.append(request)
+        }
+        guard iconRefresh == nil else { return }
         iconRefresh = Task {
             var changed = false
             defer {
                 leases = 0; iconRefresh = nil
                 if changed { NotificationCenter.default.post(name: Self.iconsDidChange, object: nil) }
             }
+            // Wait for any in-flight connection / operation to finish
+            // rather than giving up; ready() below joins `connecting`.
+            let deadline = Date().addingTimeInterval(120)
+            while leases > 0 || busy {
+                if Task.isCancelled || changingTV || Date() > deadline { pendingIconRequests.removeAll(); return }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+            guard !Task.isCancelled, !changingTV else { pendingIconRequests.removeAll(); return }
+            leases = 1
             do {
                 let connection = try await ready()
-                guard await connection.supportsAppIcons else { return }
-                for request in requests {
-                    try Task.checkCancellation()
-                    let png = try await connection.appIconPNG(bundleIdentifier: request.bundleIdentifier)
-                    // The TV hands back a solid black PNG for an app whose
-                    // flattened icon rendition is undecodable; caching it
-                    // would shadow the bundle's loose-PNG artwork. Drop any
-                    // previously cached black icon instead.
-                    guard let fetched = UIImage(data: png), !TVAppIcon.isBlank(fetched) else {
-                        if (try? FileManager.default.removeItem(at: request.destination)) != nil { changed = true }
-                        continue
+                guard await connection.supportsAppIcons else {
+                    debugLog("[AppleTVIcons] TV does not expose springboardservices; icons not fetched.")
+                    pendingIconRequests.removeAll(); return
+                }
+                while !pendingIconRequests.isEmpty {
+                    let request = pendingIconRequests.removeFirst()
+                    if Task.isCancelled { break }
+                    // One app failing must not abort the rest.
+                    do {
+                        // Records may carry a resigned/profile ID while the
+                        // TV app kept its original ID (0.7.23+); try every
+                        // known ID until one returns real artwork.
+                        var png: Data?
+                        for candidate in [request.bundleIdentifier] + request.candidateBundleIdentifiers {
+                            if let data = try? await connection.appIconPNG(bundleIdentifier: candidate),
+                               let image = UIImage(data: data), !TVAppIcon.isBlank(image) { png = data; break }
+                        }
+                        guard let png else {
+                            debugLog("[AppleTVIcons] No usable icon from TV for \(request.bundleIdentifier); skipped.")
+                            if (try? FileManager.default.removeItem(at: request.destination)) != nil { changed = true }
+                            continue
+                        }
+                        try FileManager.default.createDirectory(at: request.destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try png.write(to: request.destination, options: .atomic)
+                        changed = true
+                        debugLog("[AppleTVIcons] Recovered icon for \(request.bundleIdentifier).")
+                    } catch {
+                        debugLog("[AppleTVIcons] Fetch failed for \(request.bundleIdentifier): \(error.localizedDescription)")
                     }
-                    try FileManager.default.createDirectory(at: request.destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try png.write(to: request.destination, options: .atomic)
-                    changed = true
                 }
             } catch {
-                if !Task.isCancelled { debugLog("[AppleTVIcons] Optional icon retrieval unavailable; using cached bundle or source artwork.") }
+                pendingIconRequests.removeAll()
+                if !Task.isCancelled { debugLog("[AppleTVIcons] Icon retrieval unavailable: \(error.localizedDescription)") }
             }
         }
     }
