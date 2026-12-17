@@ -55,6 +55,9 @@ class ClearAppCacheOperation: BaseStandaloneOperation<StandaloneOperationContext
         // files and logs. Personal-account payloads (needed for
         // refresh), installed-app backups, certificates, profiles,
         // accounts and app records are retained. See CacheManager.
+        // Icons are read from the cached payload; save them into the
+        // per-app directory first so clearing never blanks My Apps.
+        CacheManager.shared.preserveInstalledAppIcons()
         let (breakdown, items) = CacheManager.shared.clearableItems()
         debugLog("[ClearAppCacheOperation] Clearing \(items.count) item(s), "
             + "\(CacheManager.format(bytes: breakdown.clearableTotal)) total "

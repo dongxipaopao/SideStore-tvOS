@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import UIKit
 
 public final class CacheManager {
     public static let shared = CacheManager()
@@ -71,6 +72,8 @@ public final class CacheManager {
         let signature: String?
         let bundleIDs: Set<String>
         let directoryPath: String
+        let directoryURL: URL
+        let bundleURL: URL
         let isDeveloperCertificateSigned: Bool
     }
 
@@ -85,6 +88,8 @@ public final class CacheManager {
                     bundleIDs: Set([app.bundleIdentifier, app.resignedBundleIdentifier, app.customBundleIdentifier]
                         .compactMap { $0 }),
                     directoryPath: app.directoryURL.standardizedFileURL.path,
+                    directoryURL: app.directoryURL,
+                    bundleURL: app.fileURL,
                     isDeveloperCertificateSigned: app.isDeveloperCertificateSigned
                 )
             }
@@ -219,6 +224,26 @@ public final class CacheManager {
         }
 
         return (breakdown, items)
+    }
+
+    /// Persist each installed app's icon into its app directory
+    /// (AppleTVIcon.png, never cleared) before Clear Cache deletes
+    /// the whole-app payload the icon is normally read from.
+    /// Without this, developer-certificate apps lose their My Apps
+    /// icon when their payload is reclaimed.
+    public func preserveInstalledAppIcons() {
+        for record in installedAppRecords() {
+            let destination = record.directoryURL.appendingPathComponent("AppleTVIcon.png")
+            if let cached = UIImage(contentsOfFile: destination.path), !TVAppIcon.isBlank(cached) {
+                continue
+            }
+            guard let icon = TVAppIcon.load(bundleURL: record.bundleURL),
+                  !TVAppIcon.isBlank(icon),
+                  let png = icon.pngData() else { continue }
+            try? FileManager.default.createDirectory(at: record.directoryURL,
+                                                     withIntermediateDirectories: true)
+            try? png.write(to: destination, options: .atomic)
+        }
     }
 
     public func storageBreakdown() -> StorageBreakdown {

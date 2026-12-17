@@ -247,7 +247,11 @@ class MyAppsViewController: UICollectionViewController
         let apps = InstalledApp.all(in: DatabaseManager.shared.viewContext)
         let requests = apps.compactMap { app -> AppleTVIconRequest? in
             let destination = app.directoryURL.appendingPathComponent("AppleTVIcon.png")
-            guard !FileManager.default.fileExists(atPath: destination.path) else { return nil }
+            // Missing OR blank-black cached icon: re-fetch from the TV
+            // so icons lost to a cache clear recover without reinstall.
+            if let cached = UIImage(contentsOfFile: destination.path), !TVAppIcon.isBlank(cached) {
+                return nil
+            }
             return AppleTVIconRequest(bundleIdentifier: app.resignedBundleIdentifier, destination: destination)
         }
         AppleTVManager.shared.refreshIcons(requests)
