@@ -57,7 +57,7 @@
 			<string>SideStore General</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>sidestore</string>
+				<string>sidetvstore</string>
 			</array>
 		</dict>
 		<dict>
