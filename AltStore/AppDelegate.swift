@@ -345,7 +345,7 @@ private extension AppDelegate
                 if didStartAccessing { url.stopAccessingSecurityScopedResource() }
             }
 
-            let temporaryDirectory = FileManager.default.uniqueTemporaryURL()
+            let temporaryDirectory = FileManager.default.uniqueStagingURL()
             do {
                 try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true, attributes: nil)
             } catch {

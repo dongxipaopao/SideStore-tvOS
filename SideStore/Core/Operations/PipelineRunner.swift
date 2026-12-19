@@ -553,7 +553,9 @@ final class PipelineRunner: Sendable
                let sourceURL = operation.app.url, sourceURL.isFileURL {
                 let parent = sourceURL.deletingLastPathComponent()
                 let temporaryRoot = FileManager.default.temporaryDirectory.standardizedFileURL
-                if parent.deletingLastPathComponent().standardizedFileURL == temporaryRoot,
+                let stagingRoot = FileManager.default.stagingDirectory.standardizedFileURL
+                let copyRoot = parent.deletingLastPathComponent().standardizedFileURL
+                if copyRoot == temporaryRoot || copyRoot == stagingRoot,
                    FileManager.default.fileExists(atPath: parent.path) {
                     do {
                         try FileManager.default.removeItem(at: parent)

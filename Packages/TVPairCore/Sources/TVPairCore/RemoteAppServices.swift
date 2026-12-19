@@ -5,15 +5,15 @@ public enum TVInstallationError: Error, LocalizedError, CustomNSError {
     case uploadFailed(stage: String, detail: String)
     public static var errorDomain: String { "SideTVstore.TVInstallation" }
     public var errorCode: Int { if case .uploadFailed = self { return 2 }; return 1 }
-    public var errorUserInfo: [String: Any] { [NSLocalizedDescriptionKey: errorDescription ?? "Apple TV operation failed."] }
+    public var errorUserInfo: [String: Any] { [NSLocalizedDescriptionKey: errorDescription ?? "Apple TV 操作失败。"] }
     public var errorDescription: String? {
         switch self {
-        case let .missingService(name): return "The Apple TV does not advertise \(name). Pairing alone does not permit installation. Its developer services or developer image may be unavailable on this tvOS version."
-        case let .protocolFailure(stage): return "Apple TV returned an invalid response during \(stage)."
-        case let .deviceRejected(code): return "Apple TV rejected the operation: \(code)."
-        case let .afcStatus(code): return "Apple TV AFC returned status \(code)."
-        case .busy: return "Another Apple TV operation is in progress."
-        case let .uploadFailed(stage, detail): return "Apple TV upload failed while \(stage). \(detail) Installation was not requested. Keep both devices awake on the same Wi-Fi and retry."
+        case let .missingService(name): return "Apple TV 没有提供 \(name) 服务，仅配对不能安装；该 tvOS 版本的开发者服务可能不可用。"
+        case let .protocolFailure(stage): return "Apple TV 在\(stage)时返回了无效响应。"
+        case let .deviceRejected(code): return "Apple TV 拒绝了操作：\(code)。"
+        case let .afcStatus(code): return "Apple TV 文件服务返回状态 \(code)。"
+        case .busy: return "另一个 Apple TV 操作还在进行中，请稍等片刻再重试。"
+        case let .uploadFailed(stage, detail): return "上传到 Apple TV 失败（\(stage)）：\(detail) 尚未请求安装，请保持两台设备亮屏、同一 Wi-Fi 后重试。"
         }
     }
 }
@@ -183,19 +183,23 @@ actor RemoteAFC {
             // physical tvOS: if the AFC shim does not accept pipelined
             // writes, the per-ack timeout below fails the upload (and the
             // catch cancels the stream) instead of hanging.
-            let window = 32
+            // 8 x 65 KiB in flight (~512 KiB): the old 32-packet
+            // window filled the tunnel buffers on large packages
+            // (814 MB SMBW failed while a ~10 MB app installed);
+            // a smaller window keeps acknowledgements flowing.
+            let window = 8
             var inFlight: [(id: UInt64, count: Int)] = []
             var exhausted = false
             while !exhausted || !inFlight.isEmpty {
                 while inFlight.count < window && !exhausted {
                     guard deadline > Date() else { throw TVPairError.timeout }
                     guard let bytes = try file.read(upToCount: 65_024), !bytes.isEmpty else { exhausted = true; break }
-                    let id = try await sendPacket(16, header: opened, payload: bytes, timeout: min(120, deadline.timeIntervalSinceNow))
+                    let id = try await sendPacket(16, header: opened, payload: bytes, timeout: min(300, deadline.timeIntervalSinceNow))
                     inFlight.append((id: id, count: bytes.count))
                 }
                 guard let oldest = inFlight.first else { break }
                 guard deadline > Date() else { throw TVPairError.timeout }
-                _ = try await readResponse(expecting: oldest.id, deadline: min(deadline, Date().addingTimeInterval(120)))
+                _ = try await readResponse(expecting: oldest.id, deadline: min(deadline, Date().addingTimeInterval(300)))
                 inFlight.removeFirst()
                 completed += Int64(oldest.count)
                 try await progress(.uploading(completed: completed, total: Int64(length)))
@@ -232,32 +236,42 @@ extension DeveloperConnection {
     }
     // Needs proper testing on physical tvOS; shim availability varies by firmware.
     public func verifyInstallationServices() async throws {
-        try beginAppOperation(); defer { operating = false }
+        try await beginAppOperation(); defer { operating = false }
         // Actual protocol probes, not just advertised ports.
         _ = try await lookup()
         try await usingService("com.apple.afc.shim.remote") { afc in
             _ = try await RemoteAFC(stream: afc.stream).request(11, accepting: [2])
         }
     }
-    private func beginAppOperation() throws {
-        guard !operating else { throw TVInstallationError.busy }
-        guard developerVerified else { throw TVInstallationError.missingService("a responding developer service") }
+    /// Wait for the previous operation (icon fetch, staged-file
+    /// cleanup, inventory) to finish instead of failing busy: a
+    /// retry right after a failed large upload used to hit the
+    /// still-running cleanup and report "another operation is in
+    /// progress" even though nothing was really stuck.
+    private func beginAppOperation() async throws {
+        let deadline = Date().addingTimeInterval(90)
+        while operating {
+            try Task.checkCancellation()
+            guard Date() < deadline else { throw TVInstallationError.busy }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        guard developerVerified else { throw TVInstallationError.missingService("开发者服务") }
         operating = true
     }
     public func stageIPA(_ url: URL, progress: @Sendable (TVUploadProgress) async throws -> Void = { _ in }) async throws -> String {
-        try beginAppOperation(); defer { operating = false }
+        try await beginAppOperation(); defer { operating = false }
         let directory = "PublicStaging/SideStoreTV-" + UUID().uuidString
         let path = directory + "/Application.ipa"
-        var stage = "opening the file service"
+        var stage = "打开文件服务"
         do {
             try await progress(.openingService)
             let result = try await usingService("com.apple.afc.shim.remote") { service in
                 let afc = RemoteAFC(stream: service.stream)
-                stage = "creating the staging directory"
+                stage = "创建暂存目录"
                 try await progress(.preparingDirectory)
                 try await afc.directory("PublicStaging")
                 try await afc.directory(directory)
-                stage = "transferring or closing the IPA"
+                stage = "传输或关闭 IPA"
                 try await afc.upload(url, path: path, progress: progress)
                 return path
             }
@@ -273,7 +287,7 @@ extension DeveloperConnection {
         guard path.hasPrefix("PublicStaging/SideStoreTV-"), path.hasSuffix("/Application.ipa"), !path.contains("..") else {
             throw TVInstallationError.protocolFailure("staging path")
         }
-        try beginAppOperation(); defer { operating = false }
+        try await beginAppOperation(); defer { operating = false }
         try await usingService("com.apple.afc.shim.remote") { service in
             let afc = RemoteAFC(stream: service.stream)
             try await afc.remove(path)
@@ -281,12 +295,12 @@ extension DeveloperConnection {
         }
     }
     public func lookupApps() async throws -> [String: String] {
-        try beginAppOperation(); defer { operating = false }
+        try await beginAppOperation(); defer { operating = false }
         return try await lookup()
     }
     public var supportsAppIcons: Bool { availableServices["com.apple.springboardservices.shim.remote"] != nil }
     public func appIconPNG(bundleIdentifier: String) async throws -> Data {
-        try beginAppOperation(); defer { operating = false }
+        try await beginAppOperation(); defer { operating = false }
         return try await usingService("com.apple.springboardservices.shim.remote") { client in
             try await client.send(["command": "getIconPNGData", "bundleId": bundleIdentifier])
             let reply = try await client.receive(timeout: 8)
@@ -303,7 +317,7 @@ extension DeveloperConnection {
         }
     }
     public func install(stagedPath: String, bundleIdentifier: String, version: String? = nil, build: String? = nil) async throws {
-        try beginAppOperation(); defer { operating = false }
+        try await beginAppOperation(); defer { operating = false }
         guard stagedPath.hasPrefix("PublicStaging/SideStoreTV-"), !stagedPath.contains("..") else { throw TVInstallationError.protocolFailure("package path") }
         let existing = try await lookup()
         try await usingService("com.apple.mobile.installation_proxy.shim.remote") { client in
@@ -323,7 +337,7 @@ extension DeveloperConnection {
         }
     }
     public func uninstall(bundleIdentifier: String) async throws {
-        try beginAppOperation(); defer { operating = false }
+        try await beginAppOperation(); defer { operating = false }
         try await usingService("com.apple.mobile.installation_proxy.shim.remote") { client in
             try await client.send(["Command": "Uninstall", "ApplicationIdentifier": bundleIdentifier, "ClientOptions": [:]])
             try await client.completion()
@@ -331,11 +345,11 @@ extension DeveloperConnection {
         guard try await lookup()[bundleIdentifier] == nil else { throw TVInstallationError.protocolFailure("post-uninstall inventory") }
     }
     public func installProfile(_ data: Data) async throws {
-        try beginAppOperation(); defer { operating = false }
+        try await beginAppOperation(); defer { operating = false }
         try await profileRequest(["MessageType": "Install", "Profile": data, "ProfileType": "Provisioning"])
     }
     public func removeProfile(_ identifier: String) async throws {
-        try beginAppOperation(); defer { operating = false }
+        try await beginAppOperation(); defer { operating = false }
         try await profileRequest(["MessageType": "Remove", "ProfileID": identifier, "ProfileType": "Provisioning"])
     }
     private func profileRequest(_ request: [String: Any]) async throws {

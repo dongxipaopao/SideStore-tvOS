@@ -185,12 +185,14 @@ public final class CacheManager {
 
         // 5. Temporary directory contents (install/refresh staging,
         //    imported IPA copies). Skipped while an operation runs.
-        if !anyOperationActive,
-           let tempItems = try? fileManager.contentsOfDirectory(
-               at: fileManager.temporaryDirectory, includingPropertiesForKeys: [],
-               options: [.skipsSubdirectoryDescendants, .skipsHiddenFiles]) {
-            for url in tempItems {
-                add(url, to: \.temporaryFiles)
+        if !anyOperationActive {
+            for root in [fileManager.temporaryDirectory, fileManager.stagingDirectory] {
+                let tempItems = (try? fileManager.contentsOfDirectory(
+                    at: root, includingPropertiesForKeys: [],
+                    options: [.skipsSubdirectoryDescendants, .skipsHiddenFiles])) ?? []
+                for url in tempItems {
+                    add(url, to: \.temporaryFiles)
+                }
             }
         }
 

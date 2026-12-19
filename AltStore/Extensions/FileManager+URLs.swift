@@ -39,6 +39,21 @@ public extension FileManager {
         return temporaryDirectoryURL.appendingPathComponent(uniqueIdentifier)
     }
 
+    /// Install staging (imported IPA copy, extracted bundle, resigned
+    /// IPA) must not live in tmp: iOS purges tmp under storage
+    /// pressure, and a large game (814 MB SMBW) spends minutes
+    /// signing/uploading, so the staged file vanished mid-install
+    /// (NSCocoa 260). Application Support is not purgeable; every
+    /// staging directory is still removed when its pipeline ends,
+    /// and Clear Cache reclaims leftovers while idle.
+    var stagingDirectory: URL {
+        applicationSupportDirectory.appendingPathComponent("SideTVstoreStaging", isDirectory: true)
+    }
+
+    func uniqueStagingURL() -> URL {
+        stagingDirectory.appendingPathComponent(ProcessInfo.processInfo.globallyUniqueString, isDirectory: true)
+    }
+
     func prepareTemporaryURL(_ fileHandlingBlock: (URL) -> Void) {
         let temporaryURL = self.uniqueTemporaryURL()
         fileHandlingBlock(temporaryURL)

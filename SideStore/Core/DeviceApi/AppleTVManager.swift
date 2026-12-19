@@ -318,7 +318,14 @@ final class AppleTVManager: ObservableObject {
         // App mutations take priority over optional, read-only icon retrieval.
         await stopIconRefresh()
         try Task.checkCancellation()
-        guard leases == 0, !busy else { throw TVInstallationError.busy }
+        // Wait out a finishing operation/cleanup instead of failing
+        // busy on an immediate retry after a failed upload.
+        let deadline = Date().addingTimeInterval(90)
+        while leases > 0 || busy {
+            try Task.checkCancellation()
+            guard Date() < deadline else { throw TVInstallationError.busy }
+            try await Task.sleep(for: .milliseconds(200))
+        }
         leases = 1
         do { _ = try await ready(force: true) }
         catch { leases = 0; throw error }
@@ -453,30 +460,52 @@ final class AppleTVManager: ObservableObject {
         }
     }
     func stage(bundleID: String, url: URL, progress: @escaping @Sendable (TVUploadProgress) async throws -> Void = { _ in }) async throws {
-        transferStatus = "Connecting to Apple TV for upload…"
+        transferStatus = "正在连接 Apple TV 上传…"
         debugLog("[AppleTVUpload] Preparing the signed IPA for transfer.")
         lastTransferLog = .distantPast
-        do {
-            let connection = try await ready()
-            staged[bundleID] = try await connection.stageIPA(url) { event in
-                await self.reportTransfer(event)
-                try await progress(event)
-            }
-        } catch {
-            developer?.cancel(); developer = nil; readyAt = .distantPast
-            readiness.send(.failure(error))
-            status = error.localizedDescription; transferStatus = "Apple TV upload failed."
-            debugLog("[AppleTVUpload] FAILED: \(error.localizedDescription)")
+        // The staged signed IPA must still exist; tmp staging used to
+        // vanish mid-install on large packages (NSCocoa 260).
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            let error = OperationError.invalidParameters("暂存的签名 IPA 已不存在（\(url.lastPathComponent)），请重新选择 IPA 安装。")
+            status = error.localizedDescription; transferStatus = "上传到 Apple TV 失败。"
             throw error
+        }
+        // One reconnect-and-restage retry: a large upload that dies
+        // mid-transfer invalidates the tunnel, and the old code
+        // surfaced that as a hard failure (then busy on retry).
+        for attempt in 0...1 {
+            do {
+                let connection = try await ready(force: attempt > 0)
+                staged[bundleID] = try await connection.stageIPA(url) { event in
+                    await self.reportTransfer(event)
+                    try await progress(event)
+                }
+                return
+            } catch {
+                developer?.cancel(); developer = nil; readyAt = .distantPast
+                let isUploadFailure: Bool = {
+                    if let tvError = error as? TVInstallationError, case .uploadFailed = tvError { return true }
+                    return false
+                }()
+                guard attempt == 0, isUploadFailure, !Task.isCancelled,
+                      FileManager.default.fileExists(atPath: url.path) else {
+                    readiness.send(.failure(error))
+                    status = error.localizedDescription; transferStatus = "上传到 Apple TV 失败。"
+                    debugLog("[AppleTVUpload] FAILED: \(error.localizedDescription)")
+                    throw error
+                }
+                debugLog("[AppleTVUpload] Upload failed, reconnecting and retrying once: \(error.localizedDescription)")
+                transferStatus = "上传中断，正在重新连接重试…"
+            }
         }
     }
     private func reportTransfer(_ event: TVUploadProgress) {
         let message: String
         var logNow = true
         switch event {
-        case .openingService: message = "Opening Apple TV file service…"
-        case .preparingDirectory: message = "Preparing Apple TV upload folder…"
-        case .openingFile: message = "Opening the IPA on Apple TV…"
+        case .openingService: message = "正在打开 Apple TV 文件服务…"
+        case .preparingDirectory: message = "正在准备 Apple TV 上传目录…"
+        case .openingFile: message = "正在 Apple TV 上打开 IPA…"
         case let .uploading(completed, total):
             let sent = ByteCountFormatter.string(fromByteCount: completed, countStyle: .file)
             let size = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
@@ -495,20 +524,20 @@ final class AppleTVManager: ObservableObject {
             }
             if transferRate > 0 && completed < total {
                 let rate = ByteCountFormatter.string(fromByteCount: Int64(transferRate), countStyle: .file)
-                message = "Uploading \(sent) of \(size)… (\(rate)/s)"
+                message = "正在上传 \(sent) / \(size)…（\(rate)/s）"
             } else {
-                message = "Uploading \(sent) of \(size)…"
+                message = "正在上传 \(sent) / \(size)…"
             }
             logNow = completed == 0 || completed == total || Date().timeIntervalSince(lastTransferLog) >= 2
-        case .closingFile: message = "Finishing the Apple TV upload…"
-        case .complete: message = "Upload complete. Preparing installation…"
+        case .closingFile: message = "正在完成 Apple TV 上传…"
+        case .complete: message = "上传完成，正在准备安装…"
         }
         transferStatus = message
         if logNow { debugLog("[AppleTVUpload] \(message)"); lastTransferLog = Date() }
     }
     func install(bundleID: String, expectedBundleID: String? = nil, version: String? = nil, build: String? = nil) async throws {
         guard let path = staged.removeValue(forKey: bundleID), let developer else { throw OperationError.invalidParameters("No package has been staged on the selected Apple TV.") }
-        transferStatus = "Installing on Apple TV…"
+        transferStatus = "正在 Apple TV 上安装…"
         do {
             try await developer.install(stagedPath: path, bundleIdentifier: expectedBundleID ?? bundleID, version: version, build: build)
             let icon = InstalledApp.appsDirectoryURL.appendingPathComponent(expectedBundleID ?? bundleID).appendingPathComponent("AppleTVIcon.png")
@@ -516,7 +545,7 @@ final class AppleTVManager: ObservableObject {
             try? await developer.removeStagedIPA(path)
             transferStatus = nil
         } catch {
-            transferStatus = "Apple TV installation failed."
+            transferStatus = "Apple TV 安装失败。"
             try? await developer.removeStagedIPA(path)
             throw error
         }

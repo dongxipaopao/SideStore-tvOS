@@ -320,7 +320,7 @@ class MyAppsViewController: UICollectionViewController
 
     private func presentLibraryError(_ error: Error) {
         let alert = UIAlertController(title: "Apple TV Library", message: error.localizedDescription, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        alert.addAction(UIAlertAction(title: "好", style: .default))
         present(alert, animated: true)
     }
 
@@ -1156,7 +1156,7 @@ private extension MyAppsViewController
                     } else {
                         if let self {
                             if (error as NSError).domain == TVInstallationError.errorDomain, self.presentedViewController == nil {
-                                let alert = UIAlertController(title: "Unable to Install on Apple TV", message: error.localizedDescription, preferredStyle: .alert)
+                                let alert = UIAlertController(title: "无法安装到 Apple TV", message: error.localizedDescription, preferredStyle: .alert)
                                 alert.addAction(UIAlertAction(title: "OK", style: .default))
                                 self.present(alert, animated: true)
                             } else {

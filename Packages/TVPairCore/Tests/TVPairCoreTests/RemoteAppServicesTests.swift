@@ -132,7 +132,7 @@ final class RemoteAppServicesTests: XCTestCase {
         XCTAssertEqual(error.domain, TVInstallationError.errorDomain)
         XCTAssertTrue(error.localizedDescription.contains("transferring the IPA"))
         XCTAssertTrue(error.localizedDescription.contains("The peer closed"))
-        XCTAssertTrue(error.localizedDescription.contains("Installation was not requested"))
+        XCTAssertTrue(error.localizedDescription.contains("尚未请求安装"))
     }
 }
 

@@ -51,7 +51,7 @@ public final class FileImportHandler {
     }
 
     private func handleIPAImport(fileURL: URL) -> Bool {
-        let temporaryDirectory = FileManager.default.uniqueTemporaryURL()
+        let temporaryDirectory = FileManager.default.uniqueStagingURL()
         do {
             try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true, attributes: nil)
         } catch {

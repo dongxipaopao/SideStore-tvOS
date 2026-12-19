@@ -307,7 +307,7 @@ class InstallAppOperationContext: PipelineOperationContext
     var targetBundleIdentifier: String { customBundleIdentifier ?? preservedBundleIdentifier ?? bundleIdentifier }
 
     lazy var temporaryDirectory: URL = {
-        let temporaryDirectory = FileManager.default.uniqueTemporaryURL()
+        let temporaryDirectory = FileManager.default.uniqueStagingURL()
         do {
             try FileManager.default.createDirectory(at: temporaryDirectory,
                                                     withIntermediateDirectories: true,

@@ -19,7 +19,7 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
     private let destinationURL: URL
 
     private let session = URLSession(configuration: .default)
-    private let temporaryDirectory = FileManager.default.uniqueTemporaryURL()
+    private let temporaryDirectory = FileManager.default.uniqueStagingURL()
     private var activeDownloadTask: URLSessionDownloadTask?
 
     override func cancel() {
