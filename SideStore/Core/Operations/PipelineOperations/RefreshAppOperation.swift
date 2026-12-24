@@ -29,7 +29,7 @@ final class RefreshAppOperation: BasePipelineOperation<InstallAppOperationContex
         // in 7 days under a ~351-day label.
         guard !EnterpriseSigningManager.shared.isEnabled else {
             throw OperationError.invalidParameters(
-                "已中止：开发者证书转换必须走真重签+覆盖安装，不能只注入描述文件改到期日（假转换）。请用长按菜单「修复签名」或 Refresh All 重试。")
+                "已中止：该应用是开发证书签名，Refresh 不动它（剩余天数以描述文件到期为准）。个人证书应用请用其原账号刷新。")
         }
         guard let profiles = self.context.provisioningProfiles else {
             throw OperationError.invalidParameters("RefreshAppOperation.execute: self.context.provisioningProfiles is nil")

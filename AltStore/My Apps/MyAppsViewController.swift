@@ -780,7 +780,7 @@ private extension MyAppsViewController
     
     func refresh(_ installedApps: [InstalledApp], showFailureToast: Bool = true, completionHandler: @escaping ([String : Result<InstalledApp, Error>]) -> Void)
     {
-        let group = AppManager.shared.refresh(installedApps, presentingViewController: self, group: self.isRefreshingAllApps ? self.refreshGroup : nil, convertToDeveloperCertificate: true)
+        let group = AppManager.shared.refresh(installedApps, presentingViewController: self, group: self.isRefreshingAllApps ? self.refreshGroup : nil, convertToDeveloperCertificate: false)
         group.completionHandler = { (results) in
             DispatchQueue.main.async {
                 guard showFailureToast else { return }
@@ -951,19 +951,16 @@ private extension MyAppsViewController
             // account failing (e.g. needs re-login) does not stop the rest.
             // The originally active account is restored at the end.
             let originalAccountIdentifier = MultiAccountManager.shared.activeAccountInfo()?.identifier
-            // Manual Refresh All converts personal apps to the
-            // developer certificate when a ready profile covers them
-            // (no account switch needed for those); the rest refresh
-            // under their bound personal account as before.
+            // Refresh All keeps original signing: only personal-
+            // certificate apps (fetch already excluded developer-
+            // certificate apps), grouped by bound personal account.
             var groups: [(identifier: String?, appleID: String?, apps: [InstalledApp])] = []
             for app in installedApps {
-                let convertible = EnterpriseSigningManager.shared.canConvertToDeveloperCertificate(
-                    bundleIdentifier: app.customBundleIdentifier ?? app.bundleIdentifier)
-                let identifier = convertible ? nil : app.team?.account?.identifier
+                let identifier = app.team?.account?.identifier
                 if let index = groups.firstIndex(where: { $0.identifier == identifier }) {
                     groups[index].apps.append(app)
                 } else {
-                    groups.append((identifier, convertible ? nil : app.team?.account?.appleID, [app]))
+                    groups.append((identifier, app.team?.account?.appleID, [app]))
                 }
             }
             // Refresh the current account's group first.
@@ -1025,15 +1022,15 @@ private extension MyAppsViewController
             self.collectionView.reloadData()
 
             if failureCount > 0 {
-                var detail = "成功 \(successCount) 个，失败 \(failureCount) 个。"
+                var detail = "成功 \(successCount) 个，失败 \(failureCount) 个。跳过开发证书 App，不动。"
                 if !failedAccounts.isEmpty {
                     detail += "账号 \(failedAccounts.joined(separator: "、")) 可能需要重新登录（设置 → 账号管理）。"
                 }
                 let toastView = ToastView(text: "Refresh All 完成", detailText: detail, opensLog: true)
                 toastView.preferredDuration = 5.0
                 toastView.show(in: self)
-            } else if groups.count > 1 {
-                let toastView = ToastView(text: "Refresh All 完成", detailText: "已跨 \(groups.count) 个账号刷新 \(successCount) 个 App。")
+            } else {
+                let toastView = ToastView(text: "Refresh All 完成", detailText: "已刷新 \(successCount) 个个人证书 App；跳过开发证书 App，不动。")
                 toastView.show(in: self)
             }
             

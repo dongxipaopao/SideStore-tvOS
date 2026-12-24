@@ -195,7 +195,7 @@ private extension RefreshAllAppsIntent
         let installedApps = await context.perform { InstalledApp.fetchAppsForRefreshingAll(in: context) }
         
         try await withCheckedThrowingContinuation { continuation in
-            let operation = try? AppManager.shared.backgroundRefresh(installedApps, presentsNotifications: self.presentsNotifications, convertToDeveloperCertificate: true) { (result) in
+            let operation = try? AppManager.shared.backgroundRefresh(installedApps, presentsNotifications: self.presentsNotifications, convertToDeveloperCertificate: false) { (result) in
                 do
                 {
                     let results = try result.get()

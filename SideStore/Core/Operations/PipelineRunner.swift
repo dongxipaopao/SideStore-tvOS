@@ -591,9 +591,8 @@ final class PipelineRunner: Sendable
     ///   already developer-signed stays; then a bound personal account
     ///   stays personal; a brand-new app defaults to the developer
     ///   certificate when a ready profile covers it.
-    /// - refresh: manual refresh (convertRefresh) converts personal
-    ///   apps with any ready developer profile, keeping the
-    ///   app's existing TV bundle ID; background refresh keeps original signing.
+    /// - refresh/resign: original signing only, never converts
+    ///   personal apps to the developer certificate.
     /// - everything else (resign, activate, ...): original signing.
     private func enterpriseDecision(for operation: AppOperation,
                                     convertRefresh: Bool,
@@ -622,16 +621,13 @@ final class PipelineRunner: Sendable
             }
             if bound { return false }
             return manager.canConvertToDeveloperCertificate(bundleIdentifier: targetBundleIdentifier(for: operation))
-        case .refresh:
-            if marked { return true }
-            guard convertRefresh else { return false }
-            return manager.canConvertToDeveloperCertificate(bundleIdentifier: targetBundleIdentifier(for: operation))
-        case .resign:
-            // Manual Refresh routes conversion/repair through the
-            // resign pipeline; honor the convert flag there too.
-            if marked { return true }
-            guard convertRefresh else { return false }
-            return manager.canConvertToDeveloperCertificate(bundleIdentifier: targetBundleIdentifier(for: operation))
+        case .refresh, .resign:
+            // Original signing only: developer-signed stays
+            // developer, personal stays personal. Refresh never
+            // converts (user spec 2026-12-24); convertRefresh is
+            // ignored here as defense in depth.
+            _ = convertRefresh
+            return marked
         default:
             return marked
         }

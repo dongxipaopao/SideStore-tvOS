@@ -440,11 +440,10 @@ public extension InstalledApp
                                              sortedBy: [NSSortDescriptor(keyPath: \InstalledApp.expirationDate, ascending: true)],
                                              in: context)
         
-        // Developer-marked apps stay in manual Refresh All: earlier
-        // versions falsely converted some personal apps by profile
-        // injection only, so Refresh All now really re-signs them
-        // (see AppManager.refresh). Truly developer-signed apps are
-        // simply re-signed with the same certificate/ID.
+        // Refresh All only touches personal-certificate apps.
+        // Developer-certificate apps are skipped untouched; their
+        // remaining days come from the profile expiry.
+        installedApps.removeAll { $0.isDeveloperCertificateSigned }
 
         if let altStoreApp = InstalledApp.fetchAltStore(in: context), !altStoreApp.isDeveloperCertificateSigned
         {
