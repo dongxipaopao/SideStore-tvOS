@@ -521,12 +521,22 @@ final class AppManager: ObservableObject, @unchecked Sendable
                  group: RefreshGroup? = nil,
                  convertToDeveloperCertificate: Bool = false) -> RefreshGroup
     {
-        // Developer-certificate apps never refresh: valid until the
-        // provisioning profile expires. Manual refresh converts
-        // personal apps to the developer certificate when a ready
-        // profile covers them; background refresh keeps original
-        // signing (convertToDeveloperCertificate == false).
-        let installedApps = installedApps.filter { !$0.isDeveloperCertificateSigned }
+        // Manual refresh (convertToDeveloperCertificate == true)
+        // must REALLY convert: the profile-only refresh pipeline
+        // only injects a provisioning profile and rewrites the
+        // local record's expiry, leaving the TV binary signed by
+        // the personal account, which dies after 7 days while the
+        // list shows ~351 days (NFS Hot Pursuit / Super Impossible
+        // Road, 2026-12-24). Convertible and already
+        // developer-marked apps therefore go through the resign
+        // pipeline (real re-sign + overwrite install, same
+        // resigned bundle ID, container/data preserved), which
+        // also repairs apps falsely converted by earlier versions.
+        // Background refresh keeps original signing and skips
+        // developer-marked apps.
+        let installedApps = convertToDeveloperCertificate
+            ? installedApps
+            : installedApps.filter { !$0.isDeveloperCertificateSigned }
         debugLog("[AppManager] refresh() called for apps: \(installedApps.map { $0.bundleIdentifier })")
         let pipelineHandler = self.makePipelineHandler(presentingViewController: presentingViewController)
 
@@ -549,7 +559,15 @@ final class AppManager: ObservableObject, @unchecked Sendable
 
         actualGroup.activeTask = Task.detached {
             do {
-                try await self.pipelineRunner.perform(installedApps.map { .refresh($0) }, handler: pipelineHandler, group: actualGroup, convertRefreshToDeveloperCertificate: convertToDeveloperCertificate)
+                let operations: [AppOperation] = installedApps.map { app in
+                    let convertible = EnterpriseSigningManager.shared.canConvertToDeveloperCertificate(
+                        bundleIdentifier: app.customBundleIdentifier ?? app.bundleIdentifier)
+                    if convertToDeveloperCertificate && (app.isDeveloperCertificateSigned || convertible) {
+                        return .resign(app, alternateIconMode: .preserve)
+                    }
+                    return .refresh(app)
+                }
+                try await self.pipelineRunner.perform(operations, handler: pipelineHandler, group: actualGroup, convertRefreshToDeveloperCertificate: convertToDeveloperCertificate)
             } catch {
                 actualGroup.error = error
                 let results = Dictionary(uniqueKeysWithValues: installedApps.map { ($0.bundleIdentifier, Result<InstalledApp, Error>.failure(error)) })

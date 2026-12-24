@@ -626,6 +626,12 @@ final class PipelineRunner: Sendable
             if marked { return true }
             guard convertRefresh else { return false }
             return manager.canConvertToDeveloperCertificate(bundleIdentifier: targetBundleIdentifier(for: operation))
+        case .resign:
+            // Manual Refresh routes conversion/repair through the
+            // resign pipeline; honor the convert flag there too.
+            if marked { return true }
+            guard convertRefresh else { return false }
+            return manager.canConvertToDeveloperCertificate(bundleIdentifier: targetBundleIdentifier(for: operation))
         default:
             return marked
         }
