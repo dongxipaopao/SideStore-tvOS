@@ -142,37 +142,47 @@ public final class EnterpriseSigningManager: @unchecked Sendable {
         conversionProfile(forBundleIdentifier: bundleIdentifier) != nil
     }
 
-    /// Apps converted by the 0.7.20 Refresh All bug are genuinely
-    /// developer-signed (data intact, ~359 days) but were never
-    /// marked. Detect them by signing-certificate serial + profile
-    /// expiry matching an imported profile, adopt them into the
-    /// binding record, and treat them as developer-signed from then
-    /// on: remaining-days display, no personal refresh.
+    /// Developer-signing evidence, any one of which is enough
+    /// (0.7.30: the old serial-AND-expiry conjunction missed
+    /// developer-installed apps whose record expiry had been
+    /// rewritten by a personal refresh, so Refresh kept touching
+    /// them -- user screenshot 2026-12-26, XiMPlayer/Odyssey/
+    /// Mario Tennis spinning while 349-day apps were skipped):
+    /// - binding record mark;
+    /// - recorded certificate serial equals an imported
+    ///   developer certificate's serial (personal certs never
+    ///   match the imported .p12), regardless of recorded expiry;
+    /// - no recorded serial and expiry more than 30 days out
+    ///   (a personal free-account profile lives 7 days; a
+    ///   long expiry with no serial is a pre-marking developer
+    ///   install). A recorded non-developer serial vetoes the
+    ///   expiry evidence, so a personal-signed app is never
+    ///   adopted on expiry alone.
+    /// Adopted apps are written into the binding record.
     public func adoptIfDeveloperSigned(bundleIdentifiers: [String],
                                        certificateSerialNumber: String?,
                                        expirationDate: Date) -> Bool {
         if isEnterpriseInstalled(bundleIdentifiers: bundleIdentifiers) { return true }
-        guard let serial = certificateSerialNumber, !serial.isEmpty,
-              expirationDate > Date().addingTimeInterval(30 * 24 * 60 * 60) else { return false }
         let cleanSerial = { (value: String) in
             value.uppercased().filter { $0.isHexDigit }
         }
-        for profile in readyProfiles() {
-            // No bundle-ID match requirement: apps signed with the
-            // single exact profile kept their own IDs, so the
-            // profile ID matches none of them. Certificate serial
-            // + long expiry is the developer-signing evidence.
-            guard abs(profile.expirationDate.timeIntervalSince(expirationDate)) < 2 * 24 * 60 * 60,
-                  let certificate = ProfileManager.shared.getMatchingCertificate(for: profile),
-                  cleanSerial(certificate.serialNumber) == cleanSerial(serial)
-            else { continue }
-            if let primary = bundleIdentifiers.first {
-                markEnterpriseInstalled(bundleIdentifier: primary)
+        let serial = certificateSerialNumber.map(cleanSerial) ?? ""
+        var developerSigned = false
+        if !serial.isEmpty {
+            developerSigned = ProfileManager.shared.getAllLocalProfiles().contains { profile in
+                guard let certificate = ProfileManager.shared.getMatchingCertificate(for: profile)
+                else { return false }
+                return cleanSerial(certificate.serialNumber) == serial
             }
-            debugLog("[EnterpriseSigning] Adopted already developer-signed app \(bundleIdentifiers.first ?? "?") into binding record.")
-            return true
+        } else if expirationDate > Date().addingTimeInterval(30 * 24 * 60 * 60) {
+            developerSigned = true
         }
-        return false
+        guard developerSigned else { return false }
+        if let primary = bundleIdentifiers.first {
+            markEnterpriseInstalled(bundleIdentifier: primary)
+        }
+        debugLog("[EnterpriseSigning] Adopted already developer-signed app \(bundleIdentifiers.first ?? "?") into binding record.")
+        return true
     }
 
     /// Expiry of the imported profile that signed one of these bundle IDs

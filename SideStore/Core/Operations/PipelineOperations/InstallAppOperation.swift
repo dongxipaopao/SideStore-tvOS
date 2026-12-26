@@ -262,7 +262,11 @@ final class InstallAppOperation: BasePipelineOperation<InstallAppOperationContex
             return $0.installedDate < $1.installedDate
         }.first
 
-        let customCertSerial = self.context.overrideSigningCertificate?.serialNumber
+        // Record the certificate that actually signed (developer
+        // .p12 or personal account cert), not only overrides:
+        // serial evidence is how Refresh tells developer apps
+        // from personal ones (0.7.30).
+        let customCertSerial = certificate.serialNumber
         let installedApp = try existingApp ?? InstalledApp(
                                 resignedAppBundle: resignedAppBundle,
                                 originalBundleIdentifier: self.context.bundleIdentifier,

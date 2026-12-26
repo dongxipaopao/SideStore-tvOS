@@ -429,6 +429,15 @@ final class PipelineRunner: Sendable
         // Manual refresh now converts to the developer certificate on
         // purpose when a ready profile covers the bundle ID without
         // renaming it; background refresh keeps the original signing.
+        // Hard guard, any caller: Refresh never touches a
+        // developer-certificate app (0.7.30 defense in depth
+        // behind fetch/AppManager filtering).
+        if case .refresh = operation,
+           let installed = operation.app as? InstalledApp,
+           installed.isDeveloperCertificateSigned {
+            throw OperationError.invalidParameters(
+                "已中止：'\(installed.name)' 是开发证书签名，Refresh 不动它（剩余天数以描述文件到期为准）。")
+        }
         let useEnterprise = await enterpriseDecision(for: operation,
                                                      convertRefresh: convertRefreshToDeveloperCertificate,
                                                      consumeInstallChoice: true)
@@ -528,14 +537,24 @@ final class PipelineRunner: Sendable
         // Binding record follows the signing that actually succeeded:
         // developer-certificate apps are marked (remaining-days display,
         // excluded from personal refresh), personal apps unmarked.
+        // Refresh/resign never rewrite the binding: a personal
+        // refresh of a misclassified developer app used to unmark
+        // it, cementing the misclassification (0.7.30). Only an
+        // explicit install/update/reinstall signing choice can
+        // move an app between personal and developer signing.
         switch operation {
-        case .install, .update, .reinstall, .refresh, .resign:
+        case .install, .update, .reinstall:
             if useEnterprise {
                 EnterpriseSigningManager.shared.markEnterpriseInstalled(bundleIdentifier: result.bundleIdentifier)
                 EnterpriseSigningManager.shared.markEnterpriseInstalled(bundleIdentifier: result.resignedBundleIdentifier)
             } else {
                 EnterpriseSigningManager.shared.unmarkEnterpriseInstalled(bundleIdentifier: result.bundleIdentifier)
                 EnterpriseSigningManager.shared.unmarkEnterpriseInstalled(bundleIdentifier: result.resignedBundleIdentifier)
+            }
+        case .resign:
+            if useEnterprise {
+                EnterpriseSigningManager.shared.markEnterpriseInstalled(bundleIdentifier: result.bundleIdentifier)
+                EnterpriseSigningManager.shared.markEnterpriseInstalled(bundleIdentifier: result.resignedBundleIdentifier)
             }
         default:
             break
