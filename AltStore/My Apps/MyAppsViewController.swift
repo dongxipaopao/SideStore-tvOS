@@ -172,7 +172,7 @@ class MyAppsViewController: UICollectionViewController
         NotificationCenter.default.addObserver(self, selector: #selector(MyAppsViewController.didChangeAppIcon(_:)), name: UIApplication.didChangeAppIconNotification, object: nil)
         
         if minimuxerStatusCheckTask == nil {
-            minimuxerStatusCheckTask = Task {
+            minimuxerStatusCheckTask = Task { @MainActor in
                 let status = await isAppleTVReady()
                 updateStatusDot(isReady: (try? status.get()) == true)
                 // Listen to subsequent updates reactively
@@ -204,7 +204,18 @@ class MyAppsViewController: UICollectionViewController
         }
         
         self.collectionView.reloadData()
-        
+
+        // Re-verify the link on appear: a transient failure at
+        // launch must not leave a red dot on a connected TV
+        // until the next install turns it green (0.7.30).
+        if libraryReady != true {
+            updateStatusDot(isReady: nil)
+            Task { @MainActor [weak self] in
+                let status = await isAppleTVReady()
+                self?.updateStatusDot(isReady: (try? status.get()) == true)
+            }
+        }
+
         self.update()
         
         self.fetchAppIDs()
@@ -258,7 +269,11 @@ class MyAppsViewController: UICollectionViewController
     }
     
     private var libraryButton: UIButton?
-    private var libraryReady = false
+    // Tri-state link dot (0.7.30): white = checking/unknown,
+    // green = connected (verified), red = disconnected/failed.
+    // A plain Bool showed red before the first check finished
+    // and after every operation, though the TV was connected.
+    private var libraryReady: Bool?
 
     private func updateTransferStatus(_ status: String?) {
         // Render explicitly: navigation prompts can disappear with custom title
@@ -268,7 +283,7 @@ class MyAppsViewController: UICollectionViewController
         navigationItem.titleView?.setNeedsLayout()
     }
 
-    private func updateStatusDot(isReady: Bool) {
+    private func updateStatusDot(isReady: Bool?) {
         libraryReady = isReady
         updateLibraryPicker()
     }
@@ -293,13 +308,13 @@ class MyAppsViewController: UICollectionViewController
         }
         configuration.title = name
         configuration.titleLineBreakMode = .byTruncatingTail
-        configuration.image = UIImage(systemName: "circle.fill")?.withTintColor(libraryReady ? .systemGreen : .systemRed, renderingMode: .alwaysOriginal)
+        configuration.image = UIImage(systemName: "circle.fill")?.withTintColor(libraryReady == true ? .systemGreen : (libraryReady == false ? .systemRed : .white), renderingMode: .alwaysOriginal)
         configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 8)
         configuration.imagePadding = 7
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 3, leading: 12, bottom: 3, trailing: 28)
         button.configuration = configuration
         button.contentHorizontalAlignment = .leading
-        button.accessibilityLabel = "\(name), \(libraryReady ? "connected" : "disconnected"). Select Apple TV library."
+        button.accessibilityLabel = "\(name), \(libraryReady == true ? "connected" : (libraryReady == false ? "disconnected" : "checking connection")). Select Apple TV library."
         button.menu = UIMenu(title: "Apple TV Libraries", children: manager.saved.map { device in
             UIAction(title: device.name, image: UIImage(systemName: "appletv"), state: device.id == manager.selectedID ? .on : .off) { [weak self] _ in
                 Task { @MainActor in
@@ -325,7 +340,7 @@ class MyAppsViewController: UICollectionViewController
     }
 
     private func reloadLibrary() {
-        libraryReady = false
+        libraryReady = nil
         let sources = [updatesDataSource, activeAppsDataSource, inactiveAppsDataSource]
         let predicates = [InstalledApp.supportedUpdatesFetchRequest().predicate!,
                           InstalledApp.activeAppsFetchRequest().predicate!,

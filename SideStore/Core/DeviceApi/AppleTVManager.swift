@@ -260,7 +260,12 @@ final class AppleTVManager: ObservableObject {
             guard generation == TVOperationCoordinator.shared.generation, id == selectedID else { throw CancellationError() }
             return value
         }
-        if !force, let developer, leases > 0 || Date().timeIntervalSince(readyAt) < 15 { return developer }
+        if !force, let developer, leases > 0 || Date().timeIntervalSince(readyAt) < 15 {
+            // Heal a stale red dot: a live verified connection is
+            // connected, whatever an earlier false said (0.7.30).
+            readiness.send(.success(true))
+            return developer
+        }
         guard let id = selectedID else { throw OperationError.noDevice(reason: "Pair and select an Apple TV in Settings.") }
         let generation = TVOperationCoordinator.shared.generation
         let attempt = UUID()
@@ -336,7 +341,12 @@ final class AppleTVManager: ObservableObject {
             developer.cancel()
         }
         staged.removeAll(); developer = nil; readyAt = .distantPast; leases = 0
-        readiness.send(.success(false))
+        // Do NOT send readiness false here (0.7.30): ending an
+        // operation releases the tunnel, it does not disconnect
+        // the TV. The status dot only turned green while an
+        // install/refresh was running and went red right after,
+        // though the TV stayed connected (user 2026-12-26).
+        // Red is reserved for a failed verification / no TV.
         NotificationCenter.default.post(name: Self.operationsDidFinish, object: nil)
     }
     private func stopIconRefresh() async {
