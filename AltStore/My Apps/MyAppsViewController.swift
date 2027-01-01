@@ -55,6 +55,8 @@ class MyAppsViewController: UICollectionViewController
     private var isRefreshingAllApps = false
     private var refreshGroup: RefreshGroup?
     private var sideloadingProgress: Progress?
+    private var sideloadingProgressObservation: NSKeyValueObservation?
+    private var sideloadingProgressHideWorkItem: DispatchWorkItem?
     private var dropDestinationIndexPath: IndexPath?
     private var isCheckingForUpdates = false
     private var didChangeActiveApps = false
@@ -155,15 +157,13 @@ class MyAppsViewController: UICollectionViewController
         #endif
         self.sideloadingProgressView.translatesAutoresizingMaskIntoConstraints = false
         self.sideloadingProgressView.progressTintColor = .altPrimary
+        // Visible track: at fraction 0 the green segment has zero
+        // width, so without a track the bar looks absent at the
+        // very start of an install (0.7.32).
+        self.sideloadingProgressView.trackTintColor = UIColor.altPrimary.withAlphaComponent(0.25)
         self.sideloadingProgressView.progress = 0
-        
-        if let navigationBar = self.navigationController?.navigationBar
-        {
-            navigationBar.addSubview(self.sideloadingProgressView)
-            NSLayoutConstraint.activate([self.sideloadingProgressView.leadingAnchor.constraint(equalTo: navigationBar.leadingAnchor),
-                                         self.sideloadingProgressView.trailingAnchor.constraint(equalTo: navigationBar.trailingAnchor),
-                                         self.sideloadingProgressView.bottomAnchor.constraint(equalTo: navigationBar.bottomAnchor)])
-        }
+        self.sideloadingProgressView.isHidden = true
+        self.attachSideloadingProgressView()
         
         #if !os(tvOS)
         self.registerForPreviewing(with: self, sourceView: self.collectionView)
@@ -1073,8 +1073,12 @@ private extension MyAppsViewController
             return
         }
         
+        var updateProgress: Progress?
         let progress = AppManager.shared.update(installedApp, presentingViewController: self) { (result) in
             DispatchQueue.main.async {
+                let success: Bool
+                if case .success = result { success = true } else { success = false }
+                self.finishSideloadingProgress(updateProgress, success: success)
                 switch result
                 {
                 case .failure(let error) where error is CancellationError:
@@ -1094,6 +1098,9 @@ private extension MyAppsViewController
             }
         }
         
+        updateProgress = progress
+        self.showSideloadingProgress(progress)
+
         if let pillButton = sender as? PillButton
         {
             pillButton.progress = progress
@@ -1145,16 +1152,110 @@ private extension MyAppsViewController
     }
     #endif
     
+    // Top install progress bar (0.7.32). Root cause of the bar
+    // vanishing: completion faded it out with setHidden(true,
+    // animated: true); if that animation was interrupted alpha
+    // stayed 0, and the next install only set isHidden = false
+    // without restoring alpha, so the bar never showed again.
+    // Every show/finish below therefore cancels animations and
+    // restores alpha explicitly, and progress is clamped to a
+    // minimum visible segment while an install is running.
+    private func attachSideloadingProgressView()
+    {
+        guard let navigationBar = self.navigationController?.navigationBar else { return }
+        if self.sideloadingProgressView.superview !== navigationBar
+        {
+            self.sideloadingProgressView.removeFromSuperview()
+            navigationBar.addSubview(self.sideloadingProgressView)
+            NSLayoutConstraint.activate([
+                self.sideloadingProgressView.leadingAnchor.constraint(equalTo: navigationBar.leadingAnchor),
+                self.sideloadingProgressView.trailingAnchor.constraint(equalTo: navigationBar.trailingAnchor),
+                self.sideloadingProgressView.bottomAnchor.constraint(equalTo: navigationBar.bottomAnchor),
+                self.sideloadingProgressView.heightAnchor.constraint(equalToConstant: 4)
+            ])
+        }
+        navigationBar.bringSubviewToFront(self.sideloadingProgressView)
+    }
+
+    private func showSideloadingProgressPlaceholder()
+    {
+        self.sideloadingProgressHideWorkItem?.cancel()
+        self.sideloadingProgressHideWorkItem = nil
+        self.attachSideloadingProgressView()
+        self.sideloadingProgressView.layer.removeAllAnimations()
+        self.sideloadingProgressView.alpha = 1
+        self.sideloadingProgressView.isHidden = false
+        self.sideloadingProgressView.progressTintColor = .altPrimary
+        self.sideloadingProgressView.setProgress(0.03, animated: false)
+    }
+
+    private func showSideloadingProgress(_ progress: Progress)
+    {
+        self.sideloadingProgress = progress
+        self.showSideloadingProgressPlaceholder()
+        self.sideloadingProgressObservation?.invalidate()
+        self.sideloadingProgressObservation = progress.observe(\.fractionCompleted, options: [.initial, .new]) { [weak self] progress, _ in
+            DispatchQueue.main.async {
+                guard let self, self.sideloadingProgress === progress else { return }
+                let fraction = Float(min(1, max(0.03, progress.fractionCompleted)))
+                self.sideloadingProgressView.setProgress(fraction, animated: true)
+            }
+        }
+    }
+
+    private func finishSideloadingProgress(_ progress: Progress?, success: Bool)
+    {
+        // An older install finishing must not hide a newer bar.
+        if let progress, let current = self.sideloadingProgress, current !== progress { return }
+        self.sideloadingProgressObservation?.invalidate()
+        self.sideloadingProgressObservation = nil
+        self.sideloadingProgress = nil
+        self.attachSideloadingProgressView()
+        self.sideloadingProgressView.layer.removeAllAnimations()
+        self.sideloadingProgressView.alpha = 1
+        self.sideloadingProgressView.isHidden = false
+        if success
+        {
+            self.sideloadingProgressView.progressTintColor = .altPrimary
+            self.sideloadingProgressView.setProgress(1, animated: true)
+        }
+        else
+        {
+            self.sideloadingProgressView.progressTintColor = .systemRed
+            self.sideloadingProgressView.setProgress(max(self.sideloadingProgressView.progress, 0.03), animated: false)
+        }
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self, self.sideloadingProgress == nil else { return }
+            UIView.animate(withDuration: 0.35, animations: {
+                self.sideloadingProgressView.alpha = 0
+            }, completion: { [weak self] _ in
+                guard let self, self.sideloadingProgress == nil else { return }
+                self.sideloadingProgressView.isHidden = true
+                self.sideloadingProgressView.alpha = 1
+                self.sideloadingProgressView.progress = 0
+                self.sideloadingProgressView.progressTintColor = .altPrimary
+            })
+        }
+        self.sideloadingProgressHideWorkItem?.cancel()
+        self.sideloadingProgressHideWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + (success ? 0.6 : 1.5), execute: workItem)
+    }
+
     func sideloadApp(at url: URL, completion: @escaping (Result<Void, Error>) -> Void)
     {
         self.pendingImportURL = nil
         self.navigationItem.leftBarButtonItem?.isIndicatingActivity = true
-        
+        // Show the bar before install() resolves metadata, so it
+        // is visible from the very start.
+        self.showSideloadingProgressPlaceholder()
+
+        var installProgress: Progress?
         let group = AppManager.shared.install(.url(url), presentingViewController: self) { [weak self] result in
             Task { @MainActor in
                 self?.navigationItem.leftBarButtonItem?.isIndicatingActivity = false
-                self?.sideloadingProgressView.observedProgress = nil
-                self?.sideloadingProgressView.setHidden(true, animated: true)
+                let success: Bool
+                if case .success = result { success = true } else { success = false }
+                self?.finishSideloadingProgress(installProgress, success: success)
                 
                 switch result {
                 case .success(let installedApp):
@@ -1181,10 +1282,8 @@ private extension MyAppsViewController
             }
         }
         
-        self.sideloadingProgress = group.progress
-        self.sideloadingProgressView.progress = 0
-        self.sideloadingProgressView.isHidden = false
-        self.sideloadingProgressView.observedProgress = group.progress
+        installProgress = group.progress
+        self.showSideloadingProgress(group.progress)
     }
     
     @IBAction func activateApp(_ sender: UIButton)
@@ -1383,8 +1482,12 @@ private extension MyAppsViewController
                     return
                 }
                 
-                AppManager.shared.reinstall(installedApp, presentingViewController: self) { [weak self] (result) in
+                var reinstallProgress: Progress?
+                let group = AppManager.shared.reinstall(installedApp, presentingViewController: self) { [weak self] (result) in
                     Task { @MainActor in
+                        let success: Bool
+                        if case .success = result { success = true } else { success = false }
+                        self?.finishSideloadingProgress(reinstallProgress, success: success)
                         switch result
                         {
                         case .failure(let error) where error is CancellationError:
@@ -1402,6 +1505,8 @@ private extension MyAppsViewController
                         }
                     }
                 }
+                reinstallProgress = group.progress
+                self.showSideloadingProgress(group.progress)
                 self.reconfigureVisibleCells()
             }
         }
@@ -1418,8 +1523,12 @@ private extension MyAppsViewController
                     return
                 }
                 
-                _ = AppManager.shared.install(.app(storeApp), presentingViewController: self) { [weak self] (result) in
+                var sourceInstallProgress: Progress?
+                let group = AppManager.shared.install(.app(storeApp), presentingViewController: self) { [weak self] (result) in
                     Task { @MainActor in
+                        let success: Bool
+                        if case .success = result { success = true } else { success = false }
+                        self?.finishSideloadingProgress(sourceInstallProgress, success: success)
                         switch result
                         {
                         case .failure(let error) where error is CancellationError:
@@ -1437,6 +1546,8 @@ private extension MyAppsViewController
                         }
                     }
                 }
+                sourceInstallProgress = group.progress
+                self.showSideloadingProgress(group.progress)
                 self.reconfigureVisibleCells()
             }
         }
